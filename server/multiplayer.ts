@@ -425,12 +425,12 @@ export class MultiplayerManager {
           rm?.carChaosSim?.setPlayerRtt(s.playerId, msg.rttMs);
           if (rm) {
             if (rm.status === 'lobby') {
-              if (msg.rttMs >= 700) {
+              if (msg.rttMs >= 950) {
                 s.highRttStreak += 1;
               } else {
                 s.highRttStreak = 0;
               }
-              if (s.highRttStreak >= 4) {
+              if (s.highRttStreak >= 5) {
                 this.kickBadConnection(
                   s,
                   rm,
@@ -439,12 +439,12 @@ export class MultiplayerManager {
                 return;
               }
             } else if (rm.status === 'playing') {
-              if (msg.rttMs >= 950 || ws.bufferedAmount > 256 * 1024) {
+              if (msg.rttMs >= 1300 || ws.bufferedAmount > 256 * 1024) {
                 s.highRttStreak += 1;
               } else {
                 s.highRttStreak = 0;
               }
-              if (s.highRttStreak >= 6) {
+              if (s.highRttStreak >= 7) {
                 this.kickBadConnection(s, rm, 'Connessione instabile: rimosso dalla partita.');
                 return;
               }
@@ -1132,7 +1132,7 @@ export class MultiplayerManager {
 
       room.carChaosSim = new CarChaosWorld(participants, room.carChaosSettings, true);
       room.matchReadyPlayers.clear();
-      room.matchReadyDeadlineMs = Date.now() + 3600;
+      room.matchReadyDeadlineMs = Date.now() + 8000;
 
       const initSnap = room.carChaosSim.getSnapshot(undefined, true);
       const initPayload = JSON.stringify({ type: 'match_started', snapshot: initSnap });

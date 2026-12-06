@@ -760,7 +760,7 @@ export default function App() {
               if (roomRef.current && screenRef.current === 'playing') {
                 kickFromRoomOnDrop('Connessione persa: partita interrotta.');
               }
-            }, 4500);
+            }, 7500);
           }
         }
       },

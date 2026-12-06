@@ -42,6 +42,7 @@ export function isMobileDevice(): boolean {
 
 export function detectRecommendedQuality(): GraphicsQuality {
   if (detectSoftwareGlCached()) return 'low';
+  if (isMobileDevice()) return 'medium';
   return 'high';
 }
 

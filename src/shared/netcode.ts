@@ -652,7 +652,7 @@ export class SnapshotInterpolator {
     const last = buf[n - 1];
     if (n === 1 || t <= buf[0].t) return { x: buf[0].x, y: buf[0].y, z: buf[0].z, yaw: buf[0].yaw };
     if (t >= last.t) {
-      const ex = Math.min(0.15, t - last.t);
+      const ex = Math.min(0.18, t - last.t);
       return {
         x: last.x + Math.sin(last.yaw) * last.speed * ex,
         y: last.y,
@@ -670,6 +670,51 @@ export class SnapshotInterpolator {
       y: a.y + (b.y - a.y) * u,
       z: a.z + (b.z - a.z) * u,
       yaw: wrapAngle(a.yaw + wrapAngle(b.yaw - a.yaw) * u),
+    };
+  }
+
+  /**
+   * Sample or track-extrapolate a projectile onto a specific sim-time clock (e.g. `predictor.renderTime`
+   * for projectiles launched by the local car, preventing the ~300ms visual lag behind the car bumper).
+   */
+  public sampleProjectileAt(
+    id: number,
+    targetTimeSec: number,
+  ): { x: number; y: number; z: number; yaw: number; speed: number } | null {
+    const buf = this.projTracks.get(id);
+    if (!buf || buf.length === 0) return null;
+    const n = buf.length;
+    const first = buf[0];
+    const last = buf[n - 1];
+    if (targetTimeSec <= first.t) {
+      return { x: first.x, y: first.y, z: first.z, yaw: first.yaw, speed: first.speed };
+    }
+    if (targetTimeSec >= last.t) {
+      const ex = Math.min(0.45, Math.max(0, targetTimeSec - last.t));
+      let px = last.x + Math.sin(last.yaw) * last.speed * ex;
+      let pz = last.z + Math.cos(last.yaw) * last.speed * ex;
+      let py = last.y;
+      const proj = projectToCircuit(px, pz, false);
+      const maxLat = Math.max(1.2, proj.halfWidth - 0.85);
+      if (proj.absLateral > maxLat) {
+        const sign = proj.signedLateral >= 0 ? 1 : -1;
+        px = proj.sample.pos.x + proj.sample.right.x * sign * maxLat;
+        pz = proj.sample.pos.z + proj.sample.right.z * sign * maxLat;
+      }
+      py = proj.groundY + 0.72;
+      return { x: px, y: py, z: pz, yaw: last.yaw, speed: last.speed };
+    }
+    let i = n - 2;
+    while (i > 0 && buf[i].t > targetTimeSec) i--;
+    const a = buf[i];
+    const b = buf[i + 1];
+    const u = Math.max(0, Math.min(1, (targetTimeSec - a.t) / Math.max(1e-4, b.t - a.t)));
+    return {
+      x: a.x + (b.x - a.x) * u,
+      y: a.y + (b.y - a.y) * u,
+      z: a.z + (b.z - a.z) * u,
+      yaw: wrapAngle(a.yaw + wrapAngle(b.yaw - a.yaw) * u),
+      speed: a.speed + (b.speed - a.speed) * u,
     };
   }
 }
@@ -717,7 +762,14 @@ export interface ReconcileContext {
 const HARD_SNAP_DIST = 10;
 const MAX_HISTORY = 240;
 const MIN_TARGET_DEPTH = 2;
-const MAX_TARGET_DEPTH = 9;
+const MAX_TARGET_DEPTH = 12;
+
+export interface PredLocalImpact {
+  kind: 'wall' | 'car' | 'jump' | 'land' | 'turbo';
+  intensity: number;
+  pos: { x: number; y: number; z: number };
+  slot?: number;
+}
 
 export class CarPredictor {
   public state: CarKinematicsState | null = null;
@@ -752,6 +804,7 @@ export class CarPredictor {
   private carConfigsBySlot = new Map<number, CarConfig>();
   private remoteCars: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }> = [];
   private predRemotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }> = [];
+  private localImpacts: PredLocalImpact[] = [];
 
   public get active(): boolean {
     return this.state !== null;
@@ -779,10 +832,18 @@ export class CarPredictor {
     this.history = [];
     this.remoteCars = [];
     this.predRemotes = [];
+    this.localImpacts = [];
     this.acc = 0;
     this.errX = this.errY = this.errZ = this.errYaw = 0;
     this.timeScale = 1;
     this.scaleCmd = 1;
+  }
+
+  public drainLocalImpacts(): PredLocalImpact[] {
+    if (this.localImpacts.length === 0) return [];
+    const out = this.localImpacts;
+    this.localImpacts = [];
+    return out;
   }
 
   private syncRemoteCars(frame: NetFrame, localSlot: number): void {
@@ -814,10 +875,20 @@ export class CarPredictor {
     return this.remoteCars.map((r) => ({ ...r, pos: { ...r.pos } }));
   }
 
+  public setMeasuredRtt(rttMs: number): void {
+    if (!Number.isFinite(rttMs) || rttMs <= 0) return;
+    const sec = Math.max(0.03, Math.min(0.55, rttMs / 1000));
+    if (this.stats.reconciles === 0) {
+      this.rttSec = sec;
+    } else {
+      this.rttSec = this.rttSec * 0.85 + sec * 0.15;
+    }
+  }
+
   /** Steps the prediction must run ahead of the latest server frame so inputs arrive in time. */
   public desiredLeadSteps(): number {
     const margin = this.targetDepth * NET_STEP_DT;
-    return Math.max(3, Math.min(30, Math.ceil((this.rttSec + margin) / NET_STEP_DT)));
+    return Math.max(4, Math.min(42, Math.ceil((this.rttSec + margin) / NET_STEP_DT)));
   }
 
   /** (Re)anchor the prediction on authoritative state and pre-run the input lead. */
@@ -863,8 +934,8 @@ export class CarPredictor {
     car: CarKinematicsState,
     remotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }>,
     dt: number,
-  ): void {
-    if (remotes.length === 0) return;
+  ): { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null {
+    if (remotes.length === 0) return null;
     for (const r of remotes) {
       if (r.ageSec < 0.45) {
         r.ageSec += dt;
@@ -898,28 +969,53 @@ export class CarPredictor {
         r.speed = r.vx * Math.sin(r.yaw) + r.vz * Math.cos(r.yaw);
       }
     }
+    let bestImpact: { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null = null;
     for (let pass = 0; pass < 2; pass++) {
       for (const r of remotes) {
-        resolveCarPairOBB(car, r, true);
+        const res = resolveCarPairOBB(car, r, true);
+        if (res && (!bestImpact || res.impactMag > bestImpact.impactMag)) {
+          bestImpact = { impactMag: res.impactMag, contactPos: res.contactPos, slot: r.slot };
+        }
       }
     }
+    return bestImpact;
   }
 
   private applyStep(
     s: CarKinematicsState,
     h: HistEntry,
     remotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }>,
+    collectImpacts = false,
   ): void {
     s.turboTimer = Math.max(0, s.turboTimer - NET_STEP_DT);
     s.slowTimer = Math.max(0, s.slowTimer - NET_STEP_DT);
-    stepCarPhysicsKinematics(
+    const kin = stepCarPhysicsKinematics(
       s,
       { moveX: h.moveX, moveZ: h.moveZ } as PlayerInput,
       NET_STEP_DT,
       h.finished,
     );
-    if (!h.finished) {
-      this.stepPredRemotesAndCollide(s, remotes, NET_STEP_DT);
+    const carCol = !h.finished ? this.stepPredRemotesAndCollide(s, remotes, NET_STEP_DT) : null;
+    if (!collectImpacts || h.finished) return;
+    if (kin.wallImpactSpeed > 5.5) {
+      this.localImpacts.push({ kind: 'wall', intensity: kin.wallImpactSpeed, pos: { ...s.pos } });
+    }
+    if (carCol && carCol.impactMag > 2.2) {
+      this.localImpacts.push({
+        kind: 'car',
+        intensity: carCol.impactMag,
+        pos: carCol.contactPos,
+        slot: carCol.slot,
+      });
+    }
+    if (kin.launchedFromRamp) {
+      this.localImpacts.push({ kind: 'jump', intensity: 1, pos: { ...s.pos } });
+    }
+    if (kin.landedImpact > 3.5) {
+      this.localImpacts.push({ kind: 'land', intensity: kin.landedImpact, pos: { ...s.pos } });
+    }
+    if (kin.hitBoostPad) {
+      this.localImpacts.push({ kind: 'turbo', intensity: 1, pos: { ...s.pos } });
     }
   }
 
@@ -943,7 +1039,7 @@ export class CarPredictor {
       useItem2,
       finished,
     };
-    this.applyStep(s, h, this.predRemotes);
+    this.applyStep(s, h, this.predRemotes, true);
     this.history.push(h);
     this.sentAt.set(this.seq, nowMs);
     if (this.history.length > MAX_HISTORY) this.history.shift();
@@ -964,7 +1060,7 @@ export class CarPredictor {
     nowMs: number,
   ): number {
     if (!this.state) return 0;
-    this.acc = Math.min(NET_STEP_DT * 4, this.acc + dt * this.timeScale);
+    this.acc = Math.min(NET_STEP_DT * 18, this.acc + dt * this.timeScale);
     let n = 0;
     while (this.acc >= NET_STEP_DT) {
       this.stepOnce(mx, mz, takeUseItem(), takeUseItem2(), finished, nowMs);

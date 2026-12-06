@@ -242,17 +242,17 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
         if (isCarChaos) {
           eng.input.moveZ = !canMove
             ? 0
-            : gasHeldRef.current
-              ? -1
-              : reverseHeldRef.current
-                ? 1
+            : reverseHeldRef.current
+              ? 1
+              : gasHeldRef.current
+                ? -1
                 : mz;
         } else {
           eng.input.moveZ = mz;
         }
       } else if (isCarChaos) {
-        if (gasHeldRef.current) eng.input.moveZ = -1;
-        else if (reverseHeldRef.current) eng.input.moveZ = 1;
+        if (reverseHeldRef.current) eng.input.moveZ = 1;
+        else if (gasHeldRef.current) eng.input.moveZ = -1;
       }
 
       eng.input.jump = !isTopDown && !isCarChaos && ks.has('Space');
@@ -380,24 +380,114 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
     setKnobPos({ x: dx / safeScale, y: dy / safeScale });
     eng.input.moveX = dx / maxR;
     if (isCarChaos) {
+      const nx = dx / maxR;
       const ny = dy / maxR;
-      eng.input.moveZ = gasHeldRef.current
-        ? -1
-        : reverseHeldRef.current
-          ? 1
-          : Math.abs(ny) < 0.36
-            ? 0
-            : ny;
+      eng.input.moveZ = reverseHeldRef.current
+        ? 1
+        : gasHeldRef.current
+          ? -1
+          : Math.abs(ny) >= 0.72 && Math.abs(ny) > Math.abs(nx) * 1.35
+            ? ny
+            : 0;
     } else {
       eng.input.moveZ = dy / maxR;
     }
   };
 
+  const releaseLeft = () => {
+    leftPointerId.current = null;
+    leftHeldRef.current = false;
+    setLeftHeld(false);
+    if (engineRef.current) {
+      engineRef.current.input.moveX = rightHeldRef.current ? 1 : 0;
+    }
+  };
+
+  const releaseRight = () => {
+    rightPointerId.current = null;
+    rightHeldRef.current = false;
+    setRightHeld(false);
+    if (engineRef.current) {
+      engineRef.current.input.moveX = leftHeldRef.current ? -1 : 0;
+    }
+  };
+
+  const releaseGas = () => {
+    gasPointerId.current = null;
+    gasHeldRef.current = false;
+    setGasHeld(false);
+    if (engineRef.current) {
+      engineRef.current.input.moveZ = reverseHeldRef.current ? 1 : 0;
+    }
+  };
+
+  const releaseReverse = () => {
+    reversePointerId.current = null;
+    reverseHeldRef.current = false;
+    setReverseHeld(false);
+    if (engineRef.current) {
+      engineRef.current.input.moveZ = gasHeldRef.current ? -1 : 0;
+    }
+  };
+
+  const releaseItem = () => {
+    itemPointerId.current = null;
+    itemHeldRef.current = false;
+    setItemHeld(false);
+    if (engineRef.current) engineRef.current.input.useItem = false;
+  };
+
+  const releaseItem2 = () => {
+    item2PointerId.current = null;
+    item2HeldRef.current = false;
+    setItem2Held(false);
+    if (engineRef.current) engineRef.current.input.useItem2 = false;
+  };
+
+  const releaseJoy = () => {
+    joyPointerId.current = null;
+    setKnobPos({ x: 0, y: 0 });
+    if (engineRef.current) {
+      engineRef.current.input.moveX = 0;
+      engineRef.current.input.moveZ = isCarChaos
+        ? reverseHeldRef.current
+          ? 1
+          : gasHeldRef.current
+            ? -1
+            : 0
+        : 0;
+    }
+  };
+
+  useEffect(() => {
+    const onGlobalPointerDone = (e: PointerEvent) => {
+      const pid = e.pointerId;
+      if (joyPointerId.current === pid) releaseJoy();
+      if (camPointerId.current === pid) camPointerId.current = null;
+      if (leftPointerId.current === pid) releaseLeft();
+      if (rightPointerId.current === pid) releaseRight();
+      if (gasPointerId.current === pid) releaseGas();
+      if (reversePointerId.current === pid) releaseReverse();
+      if (itemPointerId.current === pid) releaseItem();
+      if (item2PointerId.current === pid) releaseItem2();
+    };
+    window.addEventListener('pointerup', onGlobalPointerDone, { passive: true });
+    window.addEventListener('pointercancel', onGlobalPointerDone, { passive: true });
+    return () => {
+      window.removeEventListener('pointerup', onGlobalPointerDone);
+      window.removeEventListener('pointercancel', onGlobalPointerDone);
+    };
+  });
+
   const onJoyDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canMove) return;
     e.stopPropagation();
     soundEngine.unlock();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if synthetic
+    }
     joyPointerId.current = e.pointerId;
     updateJoystick(e.clientX, e.clientY);
   };
@@ -409,27 +499,20 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
   };
 
   const onJoyUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (joyPointerId.current !== e.pointerId) return;
+    if (joyPointerId.current !== null && joyPointerId.current !== e.pointerId) return;
     e.stopPropagation();
-    joyPointerId.current = null;
-    setKnobPos({ x: 0, y: 0 });
-    if (engineRef.current) {
-      engineRef.current.input.moveX = 0;
-      engineRef.current.input.moveZ = isCarChaos
-        ? gasHeldRef.current
-          ? -1
-          : reverseHeldRef.current
-            ? 1
-            : 0
-        : 0;
-    }
+    releaseJoy();
   };
 
   const onCamDown = (e: React.PointerEvent<HTMLDivElement>) => {
     soundEngine.unlock();
     if (isHideSeek) return;
     if (camPointerId.current !== null) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     camPointerId.current = e.pointerId;
     camLastPos.current = { x: e.clientX, y: e.clientY };
   };
@@ -562,15 +645,16 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
   return (
     <div
       ref={controlsContainerRef}
-      className="pointer-events-none absolute inset-0 z-20 select-none overflow-hidden"
+      className="pointer-events-none absolute inset-0 z-20 select-none overflow-hidden touch-none"
     >
       {/* Camera touch orbit zone */}
       <div
-        className="pointer-events-auto absolute inset-0"
+        className="pointer-events-auto absolute inset-0 touch-none"
         onPointerDown={onCamDown}
         onPointerMove={onCamMove}
         onPointerUp={onCamUp}
         onPointerCancel={onCamUp}
+        onLostPointerCapture={onCamUp}
       />
 
       {/* Customizable Virtual Steering: Joystick OR Dual Left/Right Arrows */}
@@ -605,21 +689,15 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
                 }}
                 onPointerUp={(e) => {
                   if (leftPointerId.current !== null && leftPointerId.current !== e.pointerId) return;
-                  leftPointerId.current = null;
-                  leftHeldRef.current = false;
-                  setLeftHeld(false);
-                  if (engineRef.current) {
-                    engineRef.current.input.moveX = rightHeldRef.current ? 1 : 0;
-                  }
+                  releaseLeft();
                 }}
                 onPointerCancel={(e) => {
                   if (leftPointerId.current !== null && leftPointerId.current !== e.pointerId) return;
-                  leftPointerId.current = null;
-                  leftHeldRef.current = false;
-                  setLeftHeld(false);
-                  if (engineRef.current) {
-                    engineRef.current.input.moveX = rightHeldRef.current ? 1 : 0;
-                  }
+                  releaseLeft();
+                }}
+                onLostPointerCapture={(e) => {
+                  if (leftPointerId.current !== null && leftPointerId.current !== e.pointerId) return;
+                  releaseLeft();
                 }}
                 className={`w-16 h-16 rounded-2xl border-[3px] border-black flex items-center justify-center touch-none transition-transform active:scale-95 shadow-[0_3px_0_rgba(0,0,0,0.65)] ${
                   leftHeld
@@ -650,21 +728,15 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
                 }}
                 onPointerUp={(e) => {
                   if (rightPointerId.current !== null && rightPointerId.current !== e.pointerId) return;
-                  rightPointerId.current = null;
-                  rightHeldRef.current = false;
-                  setRightHeld(false);
-                  if (engineRef.current) {
-                    engineRef.current.input.moveX = leftHeldRef.current ? -1 : 0;
-                  }
+                  releaseRight();
                 }}
                 onPointerCancel={(e) => {
                   if (rightPointerId.current !== null && rightPointerId.current !== e.pointerId) return;
-                  rightPointerId.current = null;
-                  rightHeldRef.current = false;
-                  setRightHeld(false);
-                  if (engineRef.current) {
-                    engineRef.current.input.moveX = leftHeldRef.current ? -1 : 0;
-                  }
+                  releaseRight();
+                }}
+                onLostPointerCapture={(e) => {
+                  if (rightPointerId.current !== null && rightPointerId.current !== e.pointerId) return;
+                  releaseRight();
                 }}
                 className={`w-16 h-16 rounded-2xl border-[3px] border-black flex items-center justify-center touch-none transition-transform active:scale-95 shadow-[0_3px_0_rgba(0,0,0,0.65)] ${
                   rightHeld
@@ -682,6 +754,7 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
               onPointerMove={onJoyMove}
               onPointerUp={onJoyUp}
               onPointerCancel={onJoyUp}
+              onLostPointerCapture={onJoyUp}
               className="relative w-26 h-26 rounded-full bg-white/25 border-[2.5px] border-[#07153D] flex items-center justify-center touch-none shadow-[0_4px_0_#07153D]"
             >
               <div className="w-11 h-11 rounded-full border-2 border-dashed border-[#07153D]/45" />
@@ -727,17 +800,15 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
               }}
               onPointerUp={(e) => {
                 if (itemPointerId.current !== null && itemPointerId.current !== e.pointerId) return;
-                itemPointerId.current = null;
-                itemHeldRef.current = false;
-                setItemHeld(false);
-                if (engineRef.current) engineRef.current.input.useItem = false;
+                releaseItem();
               }}
               onPointerCancel={(e) => {
                 if (itemPointerId.current !== null && itemPointerId.current !== e.pointerId) return;
-                itemPointerId.current = null;
-                itemHeldRef.current = false;
-                setItemHeld(false);
-                if (engineRef.current) engineRef.current.input.useItem = false;
+                releaseItem();
+              }}
+              onLostPointerCapture={(e) => {
+                if (itemPointerId.current !== null && itemPointerId.current !== e.pointerId) return;
+                releaseItem();
               }}
               style={{ backgroundColor: heldMeta ? heldMeta.color : undefined }}
               className={`game-btn w-16 h-16 rounded-2xl font-display font-extrabold text-[9.5px] uppercase text-stroke-sm flex flex-col items-center justify-center gap-0.5 touch-none ${
@@ -771,17 +842,15 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
               }}
               onPointerUp={(e) => {
                 if (item2PointerId.current !== null && item2PointerId.current !== e.pointerId) return;
-                item2PointerId.current = null;
-                item2HeldRef.current = false;
-                setItem2Held(false);
-                if (engineRef.current) engineRef.current.input.useItem2 = false;
+                releaseItem2();
               }}
               onPointerCancel={(e) => {
                 if (item2PointerId.current !== null && item2PointerId.current !== e.pointerId) return;
-                item2PointerId.current = null;
-                item2HeldRef.current = false;
-                setItem2Held(false);
-                if (engineRef.current) engineRef.current.input.useItem2 = false;
+                releaseItem2();
+              }}
+              onLostPointerCapture={(e) => {
+                if (item2PointerId.current !== null && item2PointerId.current !== e.pointerId) return;
+                releaseItem2();
               }}
               style={{ backgroundColor: heldMeta2 ? heldMeta2.color : undefined }}
               className={`game-btn w-16 h-16 rounded-2xl font-display font-extrabold text-[9.5px] uppercase text-stroke-sm flex flex-col items-center justify-center gap-0.5 touch-none ${
@@ -816,21 +885,15 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
             }}
             onPointerUp={(e) => {
               if (reversePointerId.current !== null && reversePointerId.current !== e.pointerId) return;
-              reversePointerId.current = null;
-              reverseHeldRef.current = false;
-              setReverseHeld(false);
-              if (engineRef.current) {
-                engineRef.current.input.moveZ = gasHeldRef.current ? -1 : 0;
-              }
+              releaseReverse();
             }}
             onPointerCancel={(e) => {
               if (reversePointerId.current !== null && reversePointerId.current !== e.pointerId) return;
-              reversePointerId.current = null;
-              reverseHeldRef.current = false;
-              setReverseHeld(false);
-              if (engineRef.current) {
-                engineRef.current.input.moveZ = gasHeldRef.current ? -1 : 0;
-              }
+              releaseReverse();
+            }}
+            onLostPointerCapture={(e) => {
+              if (reversePointerId.current !== null && reversePointerId.current !== e.pointerId) return;
+              releaseReverse();
             }}
             style={{
               left: `${grabPos.x * 100}%`,
@@ -859,25 +922,21 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
               gasPointerId.current = e.pointerId;
               gasHeldRef.current = true;
               setGasHeld(true);
-              if (engineRef.current) engineRef.current.input.moveZ = -1;
+              if (engineRef.current) {
+                engineRef.current.input.moveZ = reverseHeldRef.current ? 1 : -1;
+              }
             }}
             onPointerUp={(e) => {
               if (gasPointerId.current !== null && gasPointerId.current !== e.pointerId) return;
-              gasPointerId.current = null;
-              gasHeldRef.current = false;
-              setGasHeld(false);
-              if (engineRef.current) {
-                engineRef.current.input.moveZ = reverseHeldRef.current ? 1 : 0;
-              }
+              releaseGas();
             }}
             onPointerCancel={(e) => {
               if (gasPointerId.current !== null && gasPointerId.current !== e.pointerId) return;
-              gasPointerId.current = null;
-              gasHeldRef.current = false;
-              setGasHeld(false);
-              if (engineRef.current) {
-                engineRef.current.input.moveZ = reverseHeldRef.current ? 1 : 0;
-              }
+              releaseGas();
+            }}
+            onLostPointerCapture={(e) => {
+              if (gasPointerId.current !== null && gasPointerId.current !== e.pointerId) return;
+              releaseGas();
             }}
             style={{
               left: `${jumpPos.x * 100}%`,

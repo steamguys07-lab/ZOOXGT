@@ -458,6 +458,7 @@ export class MultiplayerClient {
   private shouldReconnect = true;
   private reconnectAttempt = 0;
   private lastMsgAt = 0;
+  private lastPingIntervalAt = 0;
   private pingSeq = 0;
   private badRttCount = 0;
   public rttMs = 45;
@@ -617,7 +618,9 @@ export class MultiplayerClient {
         clearTimeout(this.connectTimeoutTimer);
         this.connectTimeoutTimer = null;
       }
-      this.lastMsgAt = performance.now();
+      const openNow = performance.now();
+      this.lastMsgAt = openNow;
+      this.lastPingIntervalAt = openNow;
       this.badRttCount = 0;
       this.handlers.onConnectionChange?.(true);
       sendWsAuth();
@@ -625,8 +628,13 @@ export class MultiplayerClient {
       this.pingTimer = window.setInterval(() => {
         if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
         const now = performance.now();
-        // Proactively reset zombie half-open connections quickly in both lobby & match
-        const staleLimit = this.snapshotListeners.size > 0 ? 4000 : 4500;
+        const intervalDelta = now - this.lastPingIntervalAt;
+        this.lastPingIntervalAt = now;
+        // If the device JS thread froze (e.g. mobile GPU shader compilation), do not treat that as network loss
+        if (intervalDelta > 2200) {
+          this.lastMsgAt = now;
+        }
+        const staleLimit = this.snapshotListeners.size > 0 ? 9000 : 10000;
         if (now - this.lastMsgAt > staleLimit) {
           this.handlers.onConnectionIssue?.('Connessione al server interrotta.');
           try {
@@ -660,9 +668,9 @@ export class MultiplayerClient {
             if (typeof msg.t === 'number') {
               const sample = Math.max(4, Math.min(5000, performance.now() - msg.t));
               this.rttMs = this.rttMs * 0.75 + sample * 0.25;
-              if (sample >= 700) {
+              if (sample >= 1100) {
                 this.badRttCount += 1;
-                if (this.badRttCount >= 4) {
+                if (this.badRttCount >= 5) {
                   this.badRttCount = 0;
                   this.handlers.onConnectionIssue?.('Connessione troppo lenta o instabile.');
                 }

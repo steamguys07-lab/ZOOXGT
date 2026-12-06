@@ -113,6 +113,8 @@ interface InternalCar {
   lastInputSeq: number;
   queuedUseItem: boolean;
   queuedUseItem2: boolean;
+  useItemRetrySteps: number;
+  useItem2RetrySteps: number;
   prevUseItem: boolean;
   prevUseItem2: boolean;
   prevDrift: boolean;
@@ -905,6 +907,8 @@ export class CarChaosWorld {
         lastInputSeq: 0,
         queuedUseItem: false,
         queuedUseItem2: false,
+        useItemRetrySteps: 0,
+        useItem2RetrySteps: 0,
         prevUseItem: false,
         prevUseItem2: false,
         prevDrift: false,
@@ -947,8 +951,14 @@ export class CarChaosWorld {
       // The client runs ahead of the server so that inputs arrive just before their step; the
       // server never rewinds - an input that arrives after its step already ran is dropped
       // (that step was simulated by holding the previous input) and reported back as `late`.
+      let latestStep: PlayerInputStep | null = null;
+      let queuedAny = false;
       for (const raw of input.steps) {
-        if (!raw || typeof raw.seq !== 'number' || raw.seq <= c.highestEnqueuedSeq) continue;
+        if (!raw || typeof raw.seq !== 'number') continue;
+        if (!latestStep || raw.seq > latestStep.seq) {
+          latestStep = raw;
+        }
+        if (raw.seq <= c.highestEnqueuedSeq) continue;
         c.highestEnqueuedSeq = raw.seq;
         if (raw.seq <= this.simStep) {
           c.lateDrops += 1;
@@ -964,9 +974,19 @@ export class CarChaosWorld {
           useItem2: Boolean(raw.useItem2),
         };
         c.inputQueue.push(st);
+        queuedAny = true;
       }
-      if (c.inputQueue.length > 40) {
-        const dropCount = c.inputQueue.length - 40;
+      // If mobile frame hitch/latency caused all steps in the packet to arrive past simStep,
+      // still adopt the player's latest steering/gas/brake state so brake/release never freezes on old gas!
+      if (!queuedAny && c.inputQueue.length === 0 && latestStep) {
+        c.input.moveX = clampAxis(latestStep.moveX);
+        c.input.moveZ = clampAxis(latestStep.moveZ);
+        if (latestStep.seq > c.lastInputSeq) {
+          c.lastInputSeq = latestStep.seq;
+        }
+      }
+      if (c.inputQueue.length > 48) {
+        const dropCount = c.inputQueue.length - 48;
         for (let i = 0; i < dropCount; i++) {
           if (c.inputQueue[i].useItem) c.queuedUseItem = true;
           if (c.inputQueue[i].useItem2) c.queuedUseItem2 = true;
@@ -1031,7 +1051,7 @@ export class CarChaosWorld {
 
   public setPlayerRtt(playerId: string, rttMs: number): void {
     if (!Number.isFinite(rttMs)) return;
-    this.playerRttMs.set(playerId, Math.max(0, Math.min(250, rttMs)));
+    this.playerRttMs.set(playerId, Math.max(0, Math.min(450, rttMs)));
   }
 
   /** Remote-entity interpolation delay (ms) the given client is currently rendering with. */
@@ -1218,16 +1238,14 @@ export class CarChaosWorld {
             car.input.useItem = false;
             car.input.useItem2 = false;
             car.timeSinceInputSec += CAR_FIXED_DT;
-            // Packet-loss & transient disconnect stabilization: release held turn & keep lane safely
+            // Packet-loss stabilization: never hijack gas/steering with autopilot on connected players;
+            // smoothly decay held turn and release throttle if input packets stop arriving.
             if (!car.connected || car.timeSinceInputSec > 0.35) {
               car.input.moveX *= Math.exp(-8 * CAR_FIXED_DT);
               if (Math.abs(car.input.moveX) < 0.02) car.input.moveX = 0;
-              if (!car.connected || car.timeSinceInputSec > 0.75) {
-                const proj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
-                const trackYaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
-                const yawDiff = wrapAngle(trackYaw - car.yaw);
-                car.input.moveX = Math.max(-0.7, Math.min(0.7, -yawDiff * 1.4));
-                car.input.moveZ = -0.55;
+              if (!car.connected || car.timeSinceInputSec > 0.55) {
+                car.input.moveZ *= Math.exp(-8 * CAR_FIXED_DT);
+                if (Math.abs(car.input.moveZ) < 0.02) car.input.moveZ = 0;
               }
             }
           }
@@ -1417,21 +1435,39 @@ export class CarChaosWorld {
 
     const useItemNow = Boolean(car.input.useItem) || car.queuedUseItem;
     car.queuedUseItem = false;
-    if (useItemNow && !car.prevUseItem && car.heldItem && !car.finished) {
-      this.activatePowerup(car, car.heldItem);
-      car.heldItem = null;
+    if (useItemNow && !car.prevUseItem) {
+      car.useItemRetrySteps = 5;
+    }
+    if (car.useItemRetrySteps > 0) {
+      if (car.heldItem && !car.finished) {
+        this.activatePowerup(car, car.heldItem);
+        car.heldItem = null;
+        car.useItemRetrySteps = 0;
+      } else {
+        car.useItemRetrySteps -= 1;
+      }
     }
     car.prevUseItem = Boolean(car.input.useItem);
 
     const useItem2Now = Boolean(car.input.useItem2) || car.queuedUseItem2;
     car.queuedUseItem2 = false;
-    if (useItem2Now && !car.prevUseItem2 && car.heldItem2 && !car.finished) {
-      this.activatePowerup(car, car.heldItem2);
-      car.heldItem2 = null;
+    if (useItem2Now && !car.prevUseItem2) {
+      car.useItem2RetrySteps = 5;
+    }
+    if (car.useItem2RetrySteps > 0) {
+      if (car.heldItem2 && !car.finished) {
+        this.activatePowerup(car, car.heldItem2);
+        car.heldItem2 = null;
+        car.useItem2RetrySteps = 0;
+      } else {
+        car.useItem2RetrySteps -= 1;
+      }
     }
     car.prevUseItem2 = Boolean(car.input.useItem2);
     car.prevDrift = false;
 
+    const beforeStepX = car.pos.x;
+    const beforeStepZ = car.pos.z;
     const res = stepCarPhysicsKinematics(car, car.input, dt, false);
     let proj = res.proj;
     car.onMud = res.onMud;
@@ -1488,13 +1524,21 @@ export class CarChaosWorld {
       car.wrongWayTimer = 0;
     }
 
-    // Check visible 3D Powerup Pickups (fills slot 1, then slot 2)
+    // Check visible 3D Powerup Pickups (swept midpoint + endpoint so high-speed cars never skip past pickups)
     if (!car.finished && (!car.heldItem || !car.heldItem2)) {
+      const midX = (beforeStepX + car.pos.x) * 0.5;
+      const midZ = (beforeStepZ + car.pos.z) * 0.5;
+      const pickupR2 = 2.65 * 2.65;
       for (const box of this.itemBoxes) {
         if (!box.active) continue;
-        const dx = car.pos.x - box.pos.x;
-        const dz = car.pos.z - box.pos.z;
-        if (dx * dx + dz * dz <= 2.45 * 2.45 && Math.abs(car.pos.y - box.pos.y) < 2.6) {
+        const dxEnd = car.pos.x - box.pos.x;
+        const dzEnd = car.pos.z - box.pos.z;
+        const dxMid = midX - box.pos.x;
+        const dzMid = midZ - box.pos.z;
+        if (
+          (dxEnd * dxEnd + dzEnd * dzEnd <= pickupR2 || dxMid * dxMid + dzMid * dzMid <= pickupR2) &&
+          Math.abs(car.pos.y - box.pos.y) < 2.6
+        ) {
           if (!car.heldItem) {
             car.heldItem = box.kind;
           } else if (!car.heldItem2) {
@@ -1723,9 +1767,9 @@ export class CarChaosWorld {
       });
       const ahead = aheadRivals[0] || nearestRivals[0] || null;
 
-      // Spawn inside road boundaries aligned smoothly toward track forward so launch never wall-crashes
-      const rawX = car.pos.x + fwdX * 2.4;
-      const rawZ = car.pos.z + fwdZ * 2.4;
+      // Spawn cleanly in front of the front bumper inside road boundaries so launch never clips behind the car or wall-crashes
+      const rawX = car.pos.x + fwdX * 3.4;
+      const rawZ = car.pos.z + fwdZ * 3.4;
       const mProj = projectToCircuit(rawX, rawZ, car.onShortcut, car.sampleHint);
       const maxLat = Math.max(1.2, mProj.halfWidth - 1.15);
       const clampedLat = Math.max(-maxLat, Math.min(maxLat, mProj.signedLateral));
@@ -1746,7 +1790,7 @@ export class CarChaosWorld {
         yaw: safeLaunchYaw,
         speed: Math.max(66, car.speed + 24),
         life: 8.5,
-        hitCooldown: 0.22,
+        hitCooldown: 0.18,
         onShortcut: mProj.onShortcut,
         sampleHint: mProj.sample.idx,
       });

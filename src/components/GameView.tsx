@@ -21,6 +21,7 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  Wifi,
   Wrench,
   X,
 } from 'lucide-react';
@@ -140,6 +141,9 @@ export const GameView: React.FC<GameViewProps> = ({
   const [spectatedCarName, setSpectatedCarName] = useState('');
   const [musicVol, setMusicVol] = useState(soundEngine.musicVolume);
   const [sfxVol, setSfxVol] = useState(soundEngine.sfxVolume);
+  const [pingMs, setPingMs] = useState<number | null>(() =>
+    getNetworkRttMs ? Math.max(1, Math.round(getNetworkRttMs())) : null,
+  );
   const lastCamOrbitedRef = useRef(false);
   const lastFinishPhaseRef = useRef<'none' | 'arrival' | 'spectate'>('none');
   const lastSpecNameRef = useRef('');
@@ -242,6 +246,22 @@ export const GameView: React.FC<GameViewProps> = ({
   useEffect(() => {
     engineRef.current?.setCarCameraScale(carCamScale);
   }, [carCamScale]);
+
+  useEffect(() => {
+    if (isLocalMode || !getNetworkRttMs) {
+      setPingMs(null);
+      return;
+    }
+    const update = () => {
+      const val = getNetworkRttMs();
+      if (Number.isFinite(val) && val > 0) {
+        setPingMs(Math.max(1, Math.round(val)));
+      }
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [isLocalMode, getNetworkRttMs]);
 
   const restartTraining = () => {
     if (!engineRef.current) return;
@@ -364,6 +384,19 @@ export const GameView: React.FC<GameViewProps> = ({
           : incomingMissileDist < 82
             ? 'missile-warn-med'
             : 'missile-warn-slow';
+
+  const pingBadge =
+    !isLocalMode && pingMs !== null ? (
+      <div
+        title={`Ping: ${pingMs} ms`}
+        className={`rounded-lg border border-[#38BDF8]/40 bg-[#06133A]/75 px-1.5 py-0.5 font-mono-num text-[9.5px] sm:text-[10.5px] font-extrabold flex items-center gap-0.5 leading-none shrink-0 ${
+          pingMs <= 90 ? 'text-emerald-300' : pingMs <= 180 ? 'text-amber-300' : 'text-rose-400'
+        }`}
+      >
+        <Wifi className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
+        <span>{pingMs}ms</span>
+      </div>
+    ) : null;
 
   const isIntro = hudSnap?.status === 'intro';
   const sortedIntroPlayers =
@@ -496,6 +529,8 @@ export const GameView: React.FC<GameViewProps> = ({
               <div className="rounded-full border border-[#38BDF8]/40 bg-[#06133A]/75 px-1.5 sm:px-2 py-0.5 font-mono-num text-[10px] sm:text-xs font-extrabold text-amber-300">
                 {formatMs(hudSnap?.elapsedMs || 0)}
               </div>
+
+              {pingBadge}
             </div>
 
             {/* Slim Translucent Integrity + Speedometer Strip */}
@@ -702,6 +737,8 @@ export const GameView: React.FC<GameViewProps> = ({
                   ? `-${hs.hideCountdownSec}s`
                   : formatCountdownMs(hs.timeRemainingMs)}
               </div>
+
+              {pingBadge}
             </div>
 
             {/* Remaining Hiders & Current Room */}
@@ -789,6 +826,8 @@ export const GameView: React.FC<GameViewProps> = ({
               >
                 {formatCountdownMs(inf.timeRemainingMs)}
               </div>
+
+              {pingBadge}
             </div>
 
             {/* Alive Counts & Current Room */}
@@ -847,6 +886,7 @@ export const GameView: React.FC<GameViewProps> = ({
             <span className="font-mono-num text-xs sm:text-sm font-extrabold text-white shrink-0">
               {formatMs(hudSnap?.elapsedMs || 0)}
             </span>
+            {pingBadge}
             <span className="w-0.5 h-3.5 bg-white/30 shrink-0" />
             <span className="font-display text-xs sm:text-sm font-extrabold text-amber-300 text-stroke-sm shrink-0">
               {isSoloTraining ? 'Allenamento' : `${localRank}°/${Math.max(1, rankedTeams.length)}`}
