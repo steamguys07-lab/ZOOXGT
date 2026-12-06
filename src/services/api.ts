@@ -38,7 +38,7 @@ export function setConfiguredServerUrl(url: string): void {
   }
 }
 
-export const DEFAULT_APK_SERVER_URL = 'https://zoox-gt.onrender.com';
+export const DEFAULT_APK_SERVER_URL = 'https://zooxgt.onrender.com';
 
 export function isCapacitorNative(): boolean {
   if (typeof window === 'undefined') return false;
