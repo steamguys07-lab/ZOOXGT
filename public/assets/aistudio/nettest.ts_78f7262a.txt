@@ -1,0 +1,212 @@
+/**
+ * Headless network simulation: real CarChaosWorld server + real netcode client modules,
+ * connected through a simulated TCP-like link (latency, jitter, loss => retransmit stalls,
+ * head-of-line blocking) and driven by frame-time jitter on the clients.
+ */
+import { CarChaosWorld, CAR_FIXED_DT } from '../zoox/src/shared/carChaosSim.ts';
+import { projectToCircuit } from '../zoox/src/shared/circuitMap.ts';
+import { DEFAULT_CARCHAOS_SETTINGS, normalizeCarConfig, DEFAULT_CAR_CONFIG } from '../zoox/src/shared/types.ts';
+import {
+  CarPredictor, SnapshotInterpolator, encodeNetFrame, decodeNetFrame, patchNetFrameAck,
+  encodeInputPacket, decodeInputPacket, NET_SEND_EVERY_STEPS, quantizeAxis,
+} from '../zoox/src/shared/netcode.ts';
+
+interface Profile { name: string; latency: number; jitter: number; loss: number; rto: number; frameJitter: number; hitchEvery: number; hitchMs: number; }
+
+// Deterministic RNG
+function rng(seed: number) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+
+class Link {
+  private lastArrival = 0;
+  private q: Array<{ at: number; data: Uint8Array }> = [];
+  constructor(private p: Profile, private rand: () => number) {}
+  send(now: number, data: Uint8Array) {
+    let at = now + this.p.latency + this.rand() * this.p.jitter;
+    if (this.rand() < this.p.loss) at += this.p.rto; // TCP retransmission timeout
+    at = Math.max(at, this.lastArrival); // head-of-line blocking: strictly ordered delivery
+    this.lastArrival = at;
+    this.q.push({ at, data: data.slice() });
+  }
+  poll(now: number): Uint8Array[] {
+    const out: Uint8Array[] = [];
+    while (this.q.length && this.q[0].at <= now) out.push(this.q.shift()!.data);
+    return out;
+  }
+}
+
+function pct(a: number[], p: number) { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }
+
+function run(profile: Profile, seed = 1) {
+  const rand = rng(seed);
+  const cfg = normalizeCarConfig(DEFAULT_CAR_CONFIG);
+  const world = new CarChaosWorld(
+    ['A', 'B'].map((id) => ({ playerId: id, username: id, skin: { characterId: 'fox', bodyColor: '#fff' }, carConfig: cfg })) as any,
+    DEFAULT_CARCHAOS_SETTINGS, true);
+  // fast-forward intro/countdown
+  while (world.status !== 'playing') world.step(0.05, false, true);
+  const slot = { A: world.getSlotIndex('A'), B: world.getSlotIndex('B') };
+
+  const ids = ['A', 'B'] as const;
+  const up = { A: new Link(profile, rand), B: new Link(profile, rand) };
+  const down = { A: new Link(profile, rand), B: new Link(profile, rand) };
+  const pred = { A: new CarPredictor(), B: new CarPredictor() };
+  const interp = { A: new SnapshotInterpolator(), B: new SnapshotInterpolator() };
+  const sentSeqCheck = { A: 0, B: 0 };
+
+  // metrics
+  const m: any = {};
+  for (const id of ids) m[id] = { localPos: [] as number[][], remote: [] as { t: number; x: number; z: number; mode: string; spd: number }[], missing: 0, frames: 0 };
+  const localSecondDiff: number[] = [];
+  const remoteSecondDiff: number[] = [];
+  const remoteFreezeFrames = { n: 0, total: 0 };
+  const modeCount: Record<string, number> = { interp: 0, extrap: 0, hold: 0 };
+  let maxRemoteGap = 0;
+
+  const T_END = 45000; // ms
+  let nextServerTick = 0;
+  let lastServerNow = 0;
+  const nextFrame = { A: 5, B: 11 };
+  const lastFrameT = { A: 0, B: 0 };
+  let lastSentStep = world.simStep;
+  const hist: Record<string, number[][]> = { A: [], B: [] };
+  const hist2: Record<string, number[][]> = { A: [], B: [] };
+  let hitchLeft = { A: 0, B: 0 };
+  let nextHitch = { A: profile.hitchEvery, B: profile.hitchEvery * 0.7 };
+  let moveXHeld = { A: 0, B: 0 };
+
+  const carCtrl = (id: 'A' | 'B', st: { pos: { x: number; z: number }; yaw: number; onShortcut: boolean; sampleHint: number }, tMs: number) => {
+    const proj = projectToCircuit(st.pos.x, st.pos.z, st.onShortcut, st.sampleHint);
+    const trackYaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
+    let d = trackYaw - st.yaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+    // lane keeping + a human-like weave so inputs actually change
+    const weave = Math.sin(tMs / 700 + (id === 'A' ? 0 : 1.7)) * 0.18;
+    const mx = Math.max(-1, Math.min(1, -d * 1.6 + weave - proj.signedLateral * 0.04));
+    return { mx, mz: -1 };
+  };
+
+  for (let now = 0; now < T_END; now += 1) {
+    // ---- server tick (~60 Hz with scheduling jitter)
+    if (now >= nextServerTick) {
+      const dt = Math.max(1, now - lastServerNow) / 1000;
+      lastServerNow = now;
+      world.step(dt, false, true);
+      nextServerTick = now + 16.667 + (rand() - 0.5) * 4;
+      if (world.simStep - lastSentStep >= NET_SEND_EVERY_STEPS) {
+        lastSentStep = world.simStep;
+        const base = encodeNetFrame(world.getNetFrame());
+        for (const id of ids) {
+          const copy = base.slice();
+          const a = world.getPlayerAck(id);
+          patchNetFrameAck(copy, a.ackSeq, a.queueDepth, a.lateCount);
+          down[id].send(now, copy);
+        }
+      }
+    }
+    // ---- deliver inputs to server
+    for (const id of ids) {
+      for (const pkt of up[id].poll(now)) {
+        const d = decodeInputPacket(pkt);
+        if (d) world.setInput(id, { moveX: 0, moveZ: 0, steps: d.steps } as any);
+      }
+    }
+    // ---- clients
+    for (const id of ids) {
+      for (const pkt of down[id].poll(now)) {
+        const fr = decodeNetFrame(pkt);
+        if (!fr) continue;
+        interp[id].push(fr, now);
+        const me = fr.cars.find((c) => c.slot === slot[id])!;
+        if (!pred[id].active) {
+          pred[id].init(fr, me, cfg, false, 0, -1, now);
+        } else {
+          const before = pred[id].stats.corrections;
+          const bx = pred[id].state!.pos.x, bz = pred[id].state!.pos.z;
+          pred[id].reconcile(fr, me, { carConfig: cfg, finished: false, respawn: false, impact: false, nowMs: now });
+          if (pred[id].isBehindServer()) pred[id].init(fr, me, cfg, false, 0, -1, now);
+          if (process.env.DBG && id === 'A' && pred[id].stats.corrections > before) console.log('corr t=' + now.toFixed(0), 'dist=' + pred[id].stats.lastCorrection.toFixed(3), 'ack', fr.ackSeq, 'seq', pred[id].seq, 'depth', fr.queueDepth, 'unacked', pred[id].unackedCount);
+        }
+      }
+      if (now >= nextFrame[id]) {
+        let dtMs = 16.667 + (rand() - 0.5) * 2 * profile.frameJitter;
+        if (now >= nextHitch[id]) { dtMs += profile.hitchMs; nextHitch[id] = now + profile.hitchEvery * (0.6 + rand() * 0.8); }
+        nextFrame[id] = now + dtMs;
+        const dt = (now - lastFrameT[id]) / 1000;
+        lastFrameT[id] = now;
+        if (dt <= 0 || dt > 0.5) continue;
+        const p = pred[id];
+        interp[id].advance(Math.min(dt, 0.05), now);
+        if (p.active) {
+          const c = carCtrl(id, p.state! as any, now);
+          const n = p.advance(Math.min(dt, 0.05), c.mx, c.mz, () => false, () => false, false, now);
+          // send un-acked inputs (redundant) whenever new steps were produced
+          if (n > 0) {
+            const steps = p.pendingSteps(24);
+            up[id].send(now, encodeInputPacket(steps, interp[id].delayMs));
+          }
+          const rp = p.getRenderPose(true)!;
+          const h = hist[id];
+          if (h.length > 0) {
+            const prevH = h[h.length - 1];
+            const dtS = (now - prevH[0]) / 1000;
+            if (dtS > 0 && id === 'A' && now > 3000) {
+              const st = p.state!;
+              // residual = motion not explained by the car's own velocity (== visible correction / judder)
+              const ex = (prevH[1] + st.vx * dtS), ez = (prevH[2] + st.vz * dtS);
+              localSecondDiff.push(Math.hypot(rp.x - ex, rp.z - ez));
+            }
+          }
+          h.push([now, rp.x, rp.z]);
+          if (h.length > 4) h.shift();
+        }
+        // remote view
+        const other = id === 'A' ? 'B' : 'A';
+        const rp = interp[id].sample(slot[other]);
+        interp[id].endFrame();
+        if (id === 'A' && now > 3000) {
+          remoteFreezeFrames.total++;
+          if (!rp) m.A.missing++;
+          else {
+            modeCount[rp.mode]++;
+            const h = hist2[id]; h.push([now, rp.x, rp.z, rp.speed]);
+            if (h.length >= 3) {
+              const [a, b, c2] = h.slice(-3);
+              const dt1 = (b[0] - a[0]) / 1000, dt2 = (c2[0] - b[0]) / 1000;
+              const v1 = Math.hypot(b[1] - a[1], b[2] - a[2]) / dt1;
+              const v2 = Math.hypot(c2[1] - b[1], c2[2] - b[2]) / dt2;
+              const acc = Math.abs(v2 - v1) / ((dt1 + dt2) / 2);
+              remoteSecondDiff.push(acc);
+              if (v2 < 0.3 && rp.speed > 10) remoteFreezeFrames.n++;
+              maxRemoteGap = Math.max(maxRemoteGap, dt2 * 1000);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const trueA = world.getNetFrame().cars.find((c) => c.slot === slot.A)!;
+  const pA = pred.A.state!;
+  return {
+    profile: profile.name,
+    localJudder_cm_P50: pct(localSecondDiff, 0.5)*100, localJudder_cm_P99: pct(localSecondDiff, 0.99)*100, localJudder_cm_Max: Math.max(...localSecondDiff)*100,
+    remoteAccelP50: pct(remoteSecondDiff, 0.5), remoteAccelP99: pct(remoteSecondDiff, 0.99), remoteAccelMax: Math.max(...remoteSecondDiff),
+    freezeFrames: remoteFreezeFrames, missingFrames: m.A.missing, modeCount,
+    reconA: pred.A.stats, rttA: +(pred.A.rttSec * 1000).toFixed(0), timeScale: +pred.A.timeScale.toFixed(4),
+    interpDelay: +interp.A.delayMs.toFixed(0), starved: interp.A.starvedFrames,
+    finalPredVsServerLead: +Math.hypot(trueA.x - pA.pos.x, trueA.z - pA.pos.z).toFixed(2),
+    speedKmh: +(trueA.speed * 3.6).toFixed(0),
+  };
+}
+
+const profiles: Profile[] = [
+  { name: 'LAN (5ms, no loss)', latency: 5, jitter: 2, loss: 0, rto: 200, frameJitter: 1, hitchEvery: 1e9, hitchMs: 0 },
+  { name: 'Good wifi (40ms +-10, 0.5% loss)', latency: 40, jitter: 10, loss: 0.005, rto: 220, frameJitter: 2, hitchEvery: 1e9, hitchMs: 0 },
+  { name: 'Mobile 4G (70ms +-30, 2% loss)', latency: 70, jitter: 30, loss: 0.02, rto: 250, frameJitter: 4, hitchEvery: 6000, hitchMs: 40 },
+  { name: 'BAD (120ms +-60, 5% loss, hitches)', latency: 120, jitter: 60, loss: 0.05, rto: 300, frameJitter: 6, hitchEvery: 4000, hitchMs: 80 },
+];
+
+for (const p of profiles) {
+  const r = run(p);
+  console.log('\n=== ' + r.profile);
+  console.log(JSON.stringify(r, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v)));
+}
