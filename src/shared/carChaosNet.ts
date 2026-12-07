@@ -1,4 +1,4 @@
-import { setCircuitTrack } from './circuitMap.ts';
+import { setCircuitTrack } from './trackMap.ts';
 import type {
   CarBombKind,
   CarBombState,

@@ -50,7 +50,7 @@ export const SoloSetupModal: React.FC<SoloSetupModalProps> = ({
   onChangeKnockoutInterval,
   onClose,
 }) => {
-  const tracks: CircuitTrackId[] = ['classic', 'ring'];
+  const tracks: CircuitTrackId[] = ['classic', 'ring', 'candy'];
   const botCounts = [1, 2, 3, 4, 5, 6, 7, 8];
   const koIntervals: CarChaosKnockoutIntervalSec[] = [15, 20, 25, 30];
   const activeDiffMeta =
@@ -62,7 +62,7 @@ export const SoloSetupModal: React.FC<SoloSetupModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-[660px] max-h-[calc(100dvh-1.5rem)] game-panel rounded-2xl overflow-hidden flex flex-col"
+        className="relative w-full max-w-[780px] max-h-[calc(100dvh-1.5rem)] game-panel rounded-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top-Right Close X only (no header title bar) */}
@@ -79,7 +79,7 @@ export const SoloSetupModal: React.FC<SoloSetupModalProps> = ({
 
         <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-1 sm:px-4 sm:pb-4 sm:pt-1.5 space-y-3">
           {/* Track Selection */}
-          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 min-[520px]:grid-cols-3 gap-2.5 sm:gap-3">
             {tracks.map((trackId) => {
               const meta = CIRCUIT_TRACK_META[trackId];
               const isSelected = selectedTrack === trackId;

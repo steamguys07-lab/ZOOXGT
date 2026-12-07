@@ -2,11 +2,18 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  CompactInputPacket,
   decodeCompactInput,
   encodeCarChaosWireSnapshot,
 } from '../src/shared/carChaosNet.ts';
+import type { CompactInputPacket } from '../src/shared/carChaosNet.ts';
+import {
+  decodeInputPacket,
+  encodeNetFrame,
+  patchNetFrameAck,
+  NET_SEND_EVERY_STEPS,
+} from '../src/shared/netcode.ts';
 import { CarChaosWorld, getBotCarModelForDifficulty } from '../src/shared/carChaosSim.ts';
+import { normalizeCircuitTrackId } from '../src/shared/trackMap.ts';
 import { HideSeekWorld } from '../src/shared/hideSeekSim.ts';
 import { InfectionWorld } from '../src/shared/infectionSim.ts';
 import { PhysicsWorld } from '../src/shared/physics.ts';
@@ -114,7 +121,7 @@ function sanitizeCarChaosSettings(
     typeof next.timeOfDay === 'string' && VALID_TIME_OF_DAY.has(next.timeOfDay)
       ? (next.timeOfDay as CarChaosSettings['timeOfDay'])
       : 'day';
-  const trackId: CarChaosSettings['trackId'] = next.trackId === 'ring' ? 'ring' : 'classic';
+  const trackId: CarChaosSettings['trackId'] = normalizeCircuitTrackId(next.trackId);
   const raceFormat: CarChaosSettings['raceFormat'] =
     next.raceFormat === 'knockout' ? 'knockout' : 'standard';
   const knockoutIntervalSec: CarChaosSettings['knockoutIntervalSec'] =
@@ -248,6 +255,7 @@ export class MultiplayerManager {
   private pendingInvites: Map<string, StoredLobbyInvite> = new Map();
   private aliveSockets: WeakSet<WebSocket> = new WeakSet();
   private missedHeartbeats: WeakMap<WebSocket, number> = new WeakMap();
+  private lastActivityAt: WeakMap<WebSocket, number> = new WeakMap();
   private heartbeatTimer: ReturnType<typeof setInterval>;
 
   constructor(server: http.Server) {
@@ -263,6 +271,12 @@ export class MultiplayerManager {
       }
       for (const client of this.wss.clients) {
         if (client.readyState !== WebSocket.OPEN) continue;
+        const lastSeen = this.lastActivityAt.get(client) ?? 0;
+        if (now - lastSeen < 15000) {
+          this.aliveSockets.add(client);
+          this.missedHeartbeats.set(client, 0);
+          continue;
+        }
         if (!this.aliveSockets.has(client)) {
           const misses = (this.missedHeartbeats.get(client) ?? 0) + 1;
           if (misses >= 2) {
@@ -280,7 +294,7 @@ export class MultiplayerManager {
           client.terminate();
         }
       }
-    }, 10000);
+    }, 15000);
     this.wss.on('close', () => {
       clearInterval(this.heartbeatTimer);
     });
@@ -419,15 +433,22 @@ export class MultiplayerManager {
     sock?.setNoDelay?.(true);
     this.aliveSockets.add(ws);
     this.missedHeartbeats.set(ws, 0);
+    this.lastActivityAt.set(ws, Date.now());
 
     ws.on('pong', () => {
       this.aliveSockets.add(ws);
       this.missedHeartbeats.set(ws, 0);
+      this.lastActivityAt.set(ws, Date.now());
     });
 
-    ws.on('message', (raw) => {
+    ws.on('message', (raw, isBinary) => {
       this.aliveSockets.add(ws);
       this.missedHeartbeats.set(ws, 0);
+      this.lastActivityAt.set(ws, Date.now());
+      if (isBinary) {
+        this.handleBinaryInput(ws, raw as Buffer);
+        return;
+      }
       try {
         const msg = JSON.parse(String(raw));
         this.handleMessage(ws, msg);
@@ -444,6 +465,23 @@ export class MultiplayerManager {
       this.aliveSockets.delete(ws);
       this.handleDisconnect(ws);
     });
+  }
+
+  /** Compact tick-addressed input packets (client -> server). Empty packet = heartbeat. */
+  private handleBinaryInput(ws: WebSocket, raw: Buffer): void {
+    const session = this.sessions.get(ws);
+    if (!session || !session.roomId) return;
+    const room = this.rooms.get(session.roomId);
+    const sim = room?.carChaosSim;
+    if (!room || !sim || room.status !== 'playing') return;
+    const pkt = decodeInputPacket(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+    if (!pkt) return;
+    sim.setPlayerInterpDelay(session.playerId, pkt.interpMs);
+    if (pkt.steps.length === 0) {
+      sim.touchPlayerInput(session.playerId);
+      return;
+    }
+    sim.setInput(session.playerId, { moveX: 0, moveZ: 0, steps: pkt.steps } as PlayerInput);
   }
 
   private send(ws: WebSocket, payload: unknown): void {
@@ -580,7 +618,7 @@ export class MultiplayerManager {
       const isPublic = Boolean(msg.isPublic);
       const worldId: WorldId = getWorldForMode(mode);
       const ropeLength = Number(msg.ropeLength) || 7.5;
-      const trackId = msg.trackId === 'ring' ? 'ring' : 'classic';
+      const trackId = normalizeCircuitTrackId(msg.trackId);
       const room = this.createRoom(session, { mode, isPublic, worldId, ropeLength, trackId });
       this.send(ws, { type: 'room_joined', room: this.toRoomState(room) });
       this.notifyFriendsPresence(session.playerId, true);
@@ -608,7 +646,7 @@ export class MultiplayerManager {
       this.leaveCurrentRoom(session);
       const mode = parseRoomMode(msg.mode, 'carchaos6');
       const worldId: WorldId = getWorldForMode(mode);
-      const trackId = msg.trackId === 'ring' ? 'ring' : 'classic';
+      const trackId = normalizeCircuitTrackId(msg.trackId);
 
       let target: ActiveRoom | undefined;
       for (const r of this.rooms.values()) {
@@ -653,7 +691,7 @@ export class MultiplayerManager {
           return;
         }
         const mode = parseRoomMode(msg.mode, 'carchaos6');
-        const trackId = msg.trackId === 'ring' ? 'ring' : 'classic';
+        const trackId = normalizeCircuitTrackId(msg.trackId);
         targetRoom = this.createRoom(session, {
           mode,
           isPublic: false,
@@ -932,7 +970,7 @@ export class MultiplayerManager {
 
   private createRoom(
     host: ClientSession,
-    opts: { mode: RoomMode; isPublic: boolean; worldId: WorldId; ropeLength: number; trackId?: 'classic' | 'ring' },
+    opts: { mode: RoomMode; isPublic: boolean; worldId: WorldId; ropeLength: number; trackId?: 'classic' | 'ring' | 'candy' },
   ): ActiveRoom {
     let code = generateRoomCode();
     while (this.codeToRoomId.has(code)) code = generateRoomCode();
@@ -1185,6 +1223,7 @@ export class MultiplayerManager {
 
   private startMatch(room: ActiveRoom): void {
     if (room.loopTimer) {
+      clearTimeout(room.loopTimer);
       clearInterval(room.loopTimer);
       room.loopTimer = null;
     }
@@ -1261,27 +1300,44 @@ export class MultiplayerManager {
         }
       }
 
-      const TICK_MS = 1000 / 60;
-      const MAX_BUFFER_BYTES = 32 * 1024;
+      // Server loop: ~60 Hz, drift-corrected. Physics is fixed-step inside the sim (60 Hz);
+      // binary state frames go out every NET_SEND_EVERY_STEPS physics steps (30 Hz, uniform in
+      // sim time) with "latest state wins" back-pressure; the heavy JSON snapshot (HUD, items,
+      // standings, events) is sent at 10 Hz or immediately when an event happens.
+      const LOOP_MS = 1000 / 60;
+      const FRAME_BACKLOG_BYTES = 12 * 1024;
+      const JSON_BACKLOG_BYTES = 48 * 1024;
       let lastTickTime = Date.now();
-      let nextTickAt = lastTickTime + TICK_MS;
+      let nextTickAt = lastTickTime + LOOP_MS;
       let introHoldActive = true;
       let lastBroadcastStatus: string = room.carChaosSim.status;
-      let lastBroadcastSimStep = 0;
-      let lastBroadcastTick = 0;
-      let broadcastSeq = 0;
+      let lastSentStep = 0;
+      let lastBotAiStep = -2;
+      let lastJsonAt = 0;
+      let lastKeyframeAt = 0;
 
       const scheduleNext = () => {
         if (!room.carChaosSim || room.status === 'lobby') return;
         const delay = Math.max(1, Math.round(nextTickAt - Date.now()));
-        room.loopTimer = setTimeout(runCarTick, delay);
+        room.loopTimer = setTimeout(safeTick, delay);
+      };
+
+      const safeTick = () => {
+        try {
+          runCarTick();
+        } catch (err) {
+          console.error('[CarChaos loop error]', err);
+          nextTickAt = Date.now() + LOOP_MS;
+          scheduleNext();
+        }
       };
 
       const runCarTick = () => {
-        if (!room.carChaosSim) return;
+        const sim = room.carChaosSim;
+        if (!sim) return;
 
         // Hold intro progression at t=0 until connected players finish shader/GLB prewarm (max 3.6s)
-        if (introHoldActive && room.carChaosSim.status === 'intro' && room.carChaosSim.introElapsedMs === 0) {
+        if (introHoldActive && sim.status === 'intro' && sim.introElapsedMs === 0) {
           let allReady = true;
           for (const pid of room.sockets.keys()) {
             if (!room.matchReadyPlayers.has(pid)) {
@@ -1291,103 +1347,82 @@ export class MultiplayerManager {
           }
           if (!allReady && Date.now() < room.matchReadyDeadlineMs) {
             lastTickTime = Date.now();
-            nextTickAt = lastTickTime + TICK_MS;
+            nextTickAt = lastTickTime + LOOP_MS;
             scheduleNext();
             return;
           }
           introHoldActive = false;
           lastTickTime = Date.now() - 16;
-          nextTickAt = Date.now() + TICK_MS;
+          nextTickAt = Date.now() + LOOP_MS;
         }
 
         const now = Date.now();
-        const stepDt = Math.min(0.05, Math.max(0.008, (now - lastTickTime) / 1000));
+        const stepDt = Math.min(0.067, Math.max(0.001, (now - lastTickTime) / 1000));
         lastTickTime = now;
-        nextTickAt += TICK_MS;
-        if (now - nextTickAt > 120) {
-          nextTickAt = now + TICK_MS;
+        nextTickAt += LOOP_MS;
+        if (now - nextTickAt > 100) {
+          nextTickAt = now + LOOP_MS;
         }
 
-        if (
-          room.carBotIds.length > 0 &&
-          room.carChaosSim.status === 'playing' &&
-          room.carChaosSim.simStep % 2 === 0
-        ) {
-          room.carChaosSim.stepBotDrivers(room.carBotIds, difficulty);
+        if (room.carBotIds.length > 0 && sim.status === 'playing' && sim.simStep - lastBotAiStep >= 2) {
+          lastBotAiStep = sim.simStep;
+          sim.stepBotDrivers(room.carBotIds, difficulty);
         }
 
-        const adv = room.carChaosSim.advanceTick(stepDt);
-        const curStatus = room.carChaosSim.status;
+        const adv = sim.advanceTick(stepDt);
+        const curStatus = sim.status;
         const statusChanged = curStatus !== lastBroadcastStatus;
-        const shouldBroadcast =
-          statusChanged ||
-          adv.finishedNow ||
-          adv.hasEvents ||
-          (curStatus === 'playing'
-            ? room.carChaosSim.simStep - lastBroadcastSimStep >= 2
-            : curStatus === 'finished'
-              ? room.carChaosSim.tick - lastBroadcastTick >= 15
-              : room.carChaosSim.tick - lastBroadcastTick >= 2);
 
-        if (shouldBroadcast) {
-          broadcastSeq += 1;
-          const isKeyframeTick =
-            statusChanged || adv.finishedNow || broadcastSeq % 90 === 0;
-          const { snapshot: baseSnap, includeBoxes } = room.carChaosSim.flushSnapshot(
-            isKeyframeTick,
-            !isKeyframeTick,
-          );
+        // ---- fast channel: binary state frames at 30 Hz, latest-wins under back-pressure
+        if (curStatus === 'playing' && sim.simStep - lastSentStep >= NET_SEND_EVERY_STEPS) {
+          lastSentStep = sim.simStep;
+          const base = encodeNetFrame(sim.getNetFrame());
+          for (const [playerId, ws] of room.sockets.entries()) {
+            if (ws.readyState !== WebSocket.OPEN) continue;
+            if (ws.bufferedAmount > FRAME_BACKLOG_BYTES) continue;
+            const copy = Buffer.from(base);
+            const ack = sim.getPlayerAck(playerId);
+            patchNetFrameAck(copy, ack.ackSeq, ack.queueDepth, ack.lateCount);
+            ws.send(copy, { binary: true });
+          }
+        }
+
+        // ---- slow channel: JSON snapshot (10 Hz while racing, 20 Hz in intro/countdown)
+        const isKeyframe = statusChanged || adv.finishedNow || now - lastKeyframeAt > 5000;
+        const hasCriticalEvents = adv.hasEvents || statusChanged || adv.finishedNow;
+        const jsonInterval = curStatus === 'playing' ? 100 : curStatus === 'finished' ? 250 : 50;
+        if (hasCriticalEvents || isKeyframe || now - lastJsonAt >= jsonInterval) {
+          lastJsonAt = now;
+          if (isKeyframe) lastKeyframeAt = now;
+          const { snapshot: baseSnap } = sim.flushSnapshot(isKeyframe, !isKeyframe);
           this.attachIntroSkipMeta(room, baseSnap);
           lastBroadcastStatus = baseSnap.status;
-          lastBroadcastSimStep = room.carChaosSim.simStep;
-          lastBroadcastTick = room.carChaosSim.tick;
           if (baseSnap.carChaos) {
             baseSnap.carChaos.personalNotice = undefined;
           }
-          let sharedWireEncoded: string | null = null;
-          let sharedFullEncoded: string | null = null;
-          const hasCriticalEvents = baseSnap.events.length > 0 || baseSnap.status === 'finished';
-
+          let sharedEncoded: string | null = null;
           for (const [playerId, ws] of room.sockets.entries()) {
             if (ws.readyState !== WebSocket.OPEN) continue;
-            // Anti-bufferbloat: smoothly thin routine frames if TCP send buffer backs up
-            if (!hasCriticalEvents && !isKeyframeTick && ws.bufferedAmount > MAX_BUFFER_BYTES && broadcastSeq % 2 !== 0) {
-              continue;
-            }
-            const notice = room.carChaosSim.getPlayerNotice(playerId);
-            if (isKeyframeTick) {
-              if (!notice) {
-                if (sharedFullEncoded === null) {
-                  sharedFullEncoded = JSON.stringify({ type: 'snapshot', snapshot: baseSnap });
-                }
-                ws.send(sharedFullEncoded);
-              } else {
-                this.send(ws, {
-                  type: 'snapshot',
-                  snapshot: {
-                    ...baseSnap,
-                    carChaos: baseSnap.carChaos ? { ...baseSnap.carChaos, personalNotice: notice } : undefined,
-                  },
-                });
+            if (!hasCriticalEvents && !isKeyframe && ws.bufferedAmount > JSON_BACKLOG_BYTES) continue;
+            const notice = sim.getPlayerNotice(playerId);
+            if (!notice) {
+              if (sharedEncoded === null) {
+                sharedEncoded = JSON.stringify({ type: 'snapshot', snapshot: baseSnap });
               }
-            } else if (!notice) {
-              if (sharedWireEncoded === null) {
-                sharedWireEncoded = JSON.stringify({
-                  type: 'cs_snap',
-                  d: encodeCarChaosWireSnapshot(baseSnap, includeBoxes),
-                });
-              }
-              ws.send(sharedWireEncoded);
+              ws.send(sharedEncoded);
             } else {
               this.send(ws, {
-                type: 'cs_snap',
-                d: encodeCarChaosWireSnapshot(baseSnap, includeBoxes, notice),
+                type: 'snapshot',
+                snapshot: {
+                  ...baseSnap,
+                  carChaos: baseSnap.carChaos ? { ...baseSnap.carChaos, personalNotice: notice } : undefined,
+                },
               });
             }
           }
         }
 
-        if (room.carChaosSim.status === 'finished' && !room.rewardsGranted) {
+        if (sim.status === 'finished' && !room.rewardsGranted) {
           room.rewardsGranted = true;
           room.status = 'finished';
           this.grantCarChaosRewards(room);

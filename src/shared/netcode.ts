@@ -20,7 +20,7 @@ import {
   stepCarPhysicsKinematics,
 } from './carChaosSim.ts';
 import type { CarKinematicsState, RemoteCarProxyState } from './carChaosSim.ts';
-import { CIRCUIT_RAMPS, isForkJunctionOpen, projectToCircuit } from './circuitMap.ts';
+import { CIRCUIT_RAMPS, isForkJunctionOpen, projectToCircuit } from './trackMap.ts';
 import { DEFAULT_CAR_CONFIG } from './types.ts';
 import type { CarConfig, MatchSnapshot, PlayerInput, PlayerInputStep, PlayerSimState } from './types.ts';
 
@@ -390,6 +390,8 @@ export interface RemotePose {
   slip: number;
   grounded: boolean;
   drifting: boolean;
+  onShortcut: boolean;
+  sampleHint: number;
   flags: number;
   mode: 'interp' | 'extrap' | 'hold';
   extrapSec: number;
@@ -411,7 +413,7 @@ function wrapAngle(a: number): number {
   return v;
 }
 
-const MAX_EXTRAP_SEC = 0.35;
+const MAX_EXTRAP_SEC = 0.60;
 const TELEPORT_DIST = 12;
 
 export class SnapshotInterpolator {
@@ -459,10 +461,11 @@ export class SnapshotInterpolator {
     const raw = recvMs - simMs;
     this.offsetWin.push(raw);
     if (this.offsetWin.length > 100) this.offsetWin.shift();
-    let m = this.offsetWin[0];
-    for (let i = 1; i < this.offsetWin.length; i++) if (this.offsetWin[i] < m) m = this.offsetWin[i];
+    const sortedOffsets = [...this.offsetWin].sort((a, b) => a - b);
+    const pctIdx = Math.min(sortedOffsets.length - 1, Math.floor((sortedOffsets.length - 1) * 0.1));
+    const m = sortedOffsets[pctIdx];
     if (this.offsetMs === null) this.offsetMs = m;
-    else this.offsetMs += (m - this.offsetMs) * (m < this.offsetMs ? 0.5 : 0.08);
+    else this.offsetMs += (m - this.offsetMs) * (m < this.offsetMs ? 0.15 : 0.08);
 
     if (this.lastRecvMs > 0 && this.lastStep >= 0) {
       const dRecv = recvMs - this.lastRecvMs;
@@ -579,6 +582,8 @@ export class SnapshotInterpolator {
       speed: s.speed, steer: s.steer, pitch: s.pitch, roll: s.roll, susp: s.susp, slip: s.slip,
       grounded: (s.flags & NF_GROUNDED) !== 0,
       drifting: (s.flags & NF_DRIFTING) !== 0,
+      onShortcut: (s.flags & NF_SHORTCUT) !== 0,
+      sampleHint: s.sampleHint,
       flags: s.flags, mode, extrapSec: 0,
     });
 
@@ -588,14 +593,29 @@ export class SnapshotInterpolator {
       if (n === 1) raw.mode = 'hold';
     } else if (t >= last.t) {
       const ex = Math.min(t - last.t, MAX_EXTRAP_SEC);
-      const k = 1.1;
+      const k = 1.3;
       const eff = (1 - Math.exp(-k * ex)) / k;
       raw = toPose(last, ex > 0.0005 ? 'extrap' : 'interp');
       if ((last.flags & NF_DESTROYED) === 0 && (last.flags & NF_FINISHED) === 0) {
-        raw.x = last.x + last.vx * eff;
-        raw.z = last.z + last.vz * eff;
-        if ((last.flags & NF_GROUNDED) === 0) raw.y = last.y + last.vy * eff;
-        raw.yaw = wrapAngle(last.yaw + last.yawVel * eff);
+        const grounded = (last.flags & NF_GROUNDED) !== 0;
+        const clampedYawVel = Math.max(-2.6, Math.min(2.6, last.yawVel));
+        const dYaw = grounded ? clampedYawVel * eff * 0.65 : last.yawVel * eff;
+        if (grounded && Math.abs(dYaw) > 1e-4) {
+          const midYaw = dYaw * 0.5;
+          const mcs = Math.cos(midYaw);
+          const msn = Math.sin(midYaw);
+          raw.x = last.x + (last.vx * mcs + last.vz * msn) * eff;
+          raw.z = last.z + (-last.vx * msn + last.vz * mcs) * eff;
+          const fcs = Math.cos(dYaw);
+          const fsn = Math.sin(dYaw);
+          raw.vx = last.vx * fcs + last.vz * fsn;
+          raw.vz = -last.vx * fsn + last.vz * fcs;
+        } else {
+          raw.x = last.x + last.vx * eff;
+          raw.z = last.z + last.vz * eff;
+        }
+        if (!grounded) raw.y = last.y + last.vy * eff;
+        raw.yaw = wrapAngle(last.yaw + dYaw);
       }
       raw.extrapSec = t - last.t;
       if (t - last.t > MAX_EXTRAP_SEC) raw.mode = 'hold';
@@ -611,15 +631,26 @@ export class SnapshotInterpolator {
         raw = toPose(u < 1 ? a : b, 'interp');
         teleport = true;
       } else {
-        const u2 = u * u;
-        const u3 = u2 * u;
-        const h00 = 2 * u3 - 3 * u2 + 1;
-        const h10 = u3 - 2 * u2 + u;
-        const h01 = -2 * u3 + 3 * u2;
-        const h11 = u3 - u2;
-        const x = h00 * a.x + h10 * a.vx * h + h01 * b.x + h11 * b.vx * h;
-        const z = h00 * a.z + h10 * a.vz * h + h01 * b.z + h11 * b.vz * h;
         const lerp = (p: number, q: number) => p + (q - p) * u;
+        const vDot = a.vx * b.vx + a.vz * b.vz;
+        const dv = Math.hypot(b.vx - a.vx, b.vz - a.vz);
+        const useLinear = h > 0.14 || vDot < 0 || dv > 14;
+        let x: number;
+        let z: number;
+        if (useLinear) {
+          x = lerp(a.x, b.x);
+          z = lerp(a.z, b.z);
+        } else {
+          const u2 = u * u;
+          const u3 = u2 * u;
+          const h00 = 2 * u3 - 3 * u2 + 1;
+          const h10 = u3 - 2 * u2 + u;
+          const h01 = -2 * u3 + 3 * u2;
+          const h11 = u3 - u2;
+          x = h00 * a.x + h10 * a.vx * h + h01 * b.x + h11 * b.vx * h;
+          z = h00 * a.z + h10 * a.vz * h + h01 * b.z + h11 * b.vz * h;
+        }
+        const pickFlags = u < 0.5 ? a.flags : b.flags;
         raw = {
           x, z,
           y: lerp(a.y, b.y),
@@ -634,9 +665,11 @@ export class SnapshotInterpolator {
           roll: lerp(a.roll, b.roll),
           susp: lerp(a.susp, b.susp),
           slip: lerp(a.slip, b.slip),
-          grounded: u < 0.5 ? (a.flags & NF_GROUNDED) !== 0 : (b.flags & NF_GROUNDED) !== 0,
-          drifting: u < 0.5 ? (a.flags & NF_DRIFTING) !== 0 : (b.flags & NF_DRIFTING) !== 0,
-          flags: u < 0.5 ? a.flags : b.flags,
+          grounded: (pickFlags & NF_GROUNDED) !== 0,
+          drifting: (pickFlags & NF_DRIFTING) !== 0,
+          onShortcut: (pickFlags & NF_SHORTCUT) !== 0,
+          sampleHint: u < 0.5 ? a.sampleHint : b.sampleHint,
+          flags: pickFlags,
           mode: 'interp',
           extrapSec: 0,
         };
@@ -655,7 +688,7 @@ export class SnapshotInterpolator {
       if ((wasAhead && raw.mode === 'interp') || this.resynced) {
         const dx = st.lastOut.x - raw.x;
         const dz = st.lastOut.z - raw.z;
-        if (Math.hypot(dx, dz) < 6) {
+        if (Math.hypot(dx, dz) < 10) {
           st.cx = dx;
           st.cy = st.lastOut.y - raw.y;
           st.cz = dz;
@@ -809,6 +842,44 @@ export interface PredLocalImpact {
   slot?: number;
 }
 
+export interface RemoteRenderPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  steer: number;
+  pitch: number;
+  roll: number;
+  susp: number;
+  slip: number;
+  grounded: boolean;
+  drifting: boolean;
+  onShortcut: boolean;
+  sampleHint: number;
+  mode: 'interp' | 'extrap' | 'hold';
+}
+
+interface PredRemoteCar extends RemoteCarProxyState {
+  slot: number;
+  vy: number;
+  ageSec: number;
+  steer: number;
+  pitch: number;
+  roll: number;
+  susp: number;
+  slip: number;
+  drifting: boolean;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  prevYaw: number;
+  errX: number;
+  errY: number;
+  errZ: number;
+  errYaw: number;
+}
+
 export class CarPredictor {
   public state: CarKinematicsState | null = null;
   /** Tick of the most recently predicted step. */
@@ -840,8 +911,8 @@ export class CarPredictor {
   private lateEpisodes: number[] = [];
   private lastServerStep = 0;
   private carConfigsBySlot = new Map<number, CarConfig>();
-  private remoteCars: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
-  private predRemotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
+  private remoteCars: PredRemoteCar[] = [];
+  private predRemotes: PredRemoteCar[] = [];
   private localImpacts: PredLocalImpact[] = [];
 
   public get active(): boolean {
@@ -885,7 +956,7 @@ export class CarPredictor {
   }
 
   private syncRemoteCars(frame: NetFrame, localSlot: number): void {
-    const next: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
+    const next: PredRemoteCar[] = [];
     for (const c of frame.cars) {
       if (c.slot === localSlot) continue;
       if ((c.flags & (NF_DESTROYED | NF_FINISHED)) !== 0) continue;
@@ -904,12 +975,26 @@ export class CarPredictor {
         sampleHint: c.sampleHint,
         grounded: (c.flags & NF_GROUNDED) !== 0,
         ageSec: 0,
+        steer: c.steer,
+        pitch: c.pitch,
+        roll: c.roll,
+        susp: c.susp,
+        slip: c.slip,
+        drifting: (c.flags & NF_DRIFTING) !== 0,
+        prevX: c.x,
+        prevY: c.y,
+        prevZ: c.z,
+        prevYaw: c.yaw,
+        errX: 0,
+        errY: 0,
+        errZ: 0,
+        errYaw: 0,
       });
     }
     this.remoteCars = next;
   }
 
-  private cloneRemoteCars() {
+  private cloneRemoteCars(): PredRemoteCar[] {
     return this.remoteCars.map((r) => ({ ...r, pos: { ...r.pos } }));
   }
 
@@ -966,16 +1051,26 @@ export class CarPredictor {
       x: s.pos.x, y: s.pos.y, z: s.pos.z, yaw: s.yaw, speed: s.speed,
       steerAngle: s.steerAngle, pitch: s.pitch, roll: s.roll, suspPos: s.suspPos, slipRatio: s.slipRatio,
     };
+    for (const r of this.predRemotes) {
+      r.prevX = r.pos.x;
+      r.prevY = r.pos.y;
+      r.prevZ = r.pos.z;
+      r.prevYaw = r.yaw;
+    }
   }
 
   private stepPredRemotesAndCollide(
     car: CarKinematicsState,
-    remotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }>,
+    remotes: PredRemoteCar[],
     dt: number,
   ): { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null {
     if (remotes.length === 0) return null;
     for (const r of remotes) {
-      if (r.ageSec < 0.45) {
+      r.prevX = r.pos.x;
+      r.prevY = r.pos.y;
+      r.prevZ = r.pos.z;
+      r.prevYaw = r.yaw;
+      if (r.ageSec < 0.80) {
         r.ageSec += dt;
         const dYaw = Math.max(-2.6, Math.min(2.6, r.yawVel)) * dt * 0.65;
         if (Math.abs(dYaw) > 1e-5 && r.grounded) {
@@ -986,6 +1081,14 @@ export class CarPredictor {
           r.vx = nvx;
           r.vz = nvz;
           r.yaw = wrapAngle(r.yaw + dYaw);
+        }
+        if (r.grounded) {
+          r.yawVel *= Math.exp(-1.5 * dt);
+        }
+        if (r.ageSec > 0.45) {
+          const damp = Math.exp(-1.8 * dt);
+          r.vx *= damp;
+          r.vz *= damp;
         }
         r.pos.x += r.vx * dt;
         r.pos.z += r.vz * dt;
@@ -1015,6 +1118,14 @@ export class CarPredictor {
           bestImpact = { impactMag: res.impactMag, contactPos: res.contactPos, slot: r.slot };
         }
       }
+      for (let i = 0; i < remotes.length; i++) {
+        for (let j = i + 1; j < remotes.length; j++) {
+          resolveCarBodyPair(remotes[i], remotes[j]);
+        }
+      }
+    }
+    for (const r of remotes) {
+      clampCarToTrackBounds(r);
     }
     return bestImpact;
   }
@@ -1022,7 +1133,7 @@ export class CarPredictor {
   private applyStep(
     s: CarKinematicsState,
     h: HistEntry,
-    remotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }>,
+    remotes: PredRemoteCar[],
     collectImpacts = false,
   ): void {
     s.turboTimer = Math.max(0, s.turboTimer - NET_STEP_DT);
@@ -1033,7 +1144,17 @@ export class CarPredictor {
       NET_STEP_DT,
       h.finished,
     );
-    const carCol = !h.finished ? this.stepPredRemotesAndCollide(s, remotes, NET_STEP_DT) : null;
+    let carCol: { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null = null;
+    if (!h.finished) {
+      carCol = this.stepPredRemotesAndCollide(s, remotes, NET_STEP_DT);
+    } else {
+      for (const r of remotes) {
+        r.prevX = r.pos.x;
+        r.prevY = r.pos.y;
+        r.prevZ = r.pos.z;
+        r.prevYaw = r.yaw;
+      }
+    }
     if (!collectImpacts || h.finished) return;
     if (kin.wallImpactSpeed > 5.5) {
       this.localImpacts.push({ kind: 'wall', intensity: kin.wallImpactSpeed, pos: { ...s.pos } });
@@ -1116,6 +1237,19 @@ export class CarPredictor {
     if (Math.abs(this.errY) < 1e-4) this.errY = 0;
     if (Math.abs(this.errZ) < 1e-4) this.errZ = 0;
     if (Math.abs(this.errYaw) < 1e-4) this.errYaw = 0;
+    for (const r of this.predRemotes) {
+      const rErrMag = Math.hypot(r.errX, r.errZ);
+      const rRate = rErrMag > 0.45 ? 14 : 9;
+      const rk = Math.exp(-rRate * dt);
+      r.errX *= rk;
+      r.errY *= rk;
+      r.errZ *= rk;
+      r.errYaw *= rk;
+      if (Math.abs(r.errX) < 1e-4) r.errX = 0;
+      if (Math.abs(r.errY) < 1e-4) r.errY = 0;
+      if (Math.abs(r.errZ) < 1e-4) r.errZ = 0;
+      if (Math.abs(r.errYaw) < 1e-4) r.errYaw = 0;
+    }
     return n;
   }
 
@@ -1167,6 +1301,40 @@ export class CarPredictor {
     };
   }
 
+  private samplePredRemote(r: PredRemoteCar, includeErr: boolean): RemoteRenderPose {
+    const a = Math.max(0, Math.min(1, this.acc / NET_STEP_DT));
+    const ex = includeErr ? r.errX : 0;
+    const ey = includeErr ? r.errY : 0;
+    const ez = includeErr ? r.errZ : 0;
+    const eyaw = includeErr ? r.errYaw : 0;
+    const dyaw = wrapAngle(r.yaw - r.prevYaw);
+    return {
+      x: r.prevX + (r.pos.x - r.prevX) * a + ex,
+      y: r.prevY + (r.pos.y - r.prevY) * a + ey,
+      z: r.prevZ + (r.pos.z - r.prevZ) * a + ez,
+      yaw: wrapAngle(r.prevYaw + dyaw * a + eyaw),
+      speed: r.speed,
+      steer: r.steer,
+      pitch: r.pitch,
+      roll: r.roll,
+      susp: r.susp,
+      slip: r.slip,
+      grounded: r.grounded,
+      drifting: r.drifting,
+      onShortcut: r.onShortcut,
+      sampleHint: r.sampleHint,
+      mode: 'interp',
+    };
+  }
+
+  public getRemoteRenderPose(slot: number, includeErr = true): RemoteRenderPose | null {
+    if (!this.state) return null;
+    for (const r of this.predRemotes) {
+      if (r.slot === slot) return this.samplePredRemote(r, includeErr);
+    }
+    return null;
+  }
+
   /**
    * Server reconciliation. `me` is the authoritative state of the local car after sim step
    * `frame.simStep`. Replaying every input with tick > simStep on top of it yields what the
@@ -1195,9 +1363,29 @@ export class CarPredictor {
     if (!s) return;
     this.stats.reconciles += 1;
 
+    const beforeRemoteBySlot = new Map<number, RemoteRenderPose>();
+    for (const r of this.predRemotes) {
+      beforeRemoteBySlot.set(r.slot, this.samplePredRemote(r, true));
+    }
+
     const expected = netCarToKinematics(me, ctx.carConfig);
     const replayRemotes = this.cloneRemoteCars();
     for (const h of this.history) this.applyStep(expected, h, replayRemotes);
+    for (const r of replayRemotes) {
+      const prevPose = beforeRemoteBySlot.get(r.slot);
+      if (!prevPose || ctx.respawn || ctx.finished) continue;
+      const afterPose = this.samplePredRemote(r, false);
+      const rdx = prevPose.x - afterPose.x;
+      const rdy = prevPose.y - afterPose.y;
+      const rdz = prevPose.z - afterPose.z;
+      const rdyaw = wrapAngle(prevPose.yaw - afterPose.yaw);
+      if (Math.hypot(rdx, rdz) <= 7.5) {
+        r.errX = rdx;
+        r.errY = rdy;
+        r.errZ = rdz;
+        r.errYaw = rdyaw;
+      }
+    }
     this.predRemotes = replayRemotes;
 
     const dx = expected.pos.x - s.pos.x;

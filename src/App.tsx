@@ -654,12 +654,8 @@ export default function App() {
     }, 4 * 60 * 1000);
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        if (!wsConnected) {
-          void wakeAndReconnect();
-        } else {
-          void pingHealth(8000);
-        }
+      if (document.visibilityState === 'visible' && navigator.onLine !== false && !wsConnected) {
+        void wakeAndReconnect();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);

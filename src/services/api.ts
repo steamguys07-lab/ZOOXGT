@@ -1,9 +1,9 @@
 import {
   createCarChaosWireCache,
   decodeCarChaosWireSnapshot,
-  encodeCompactInput,
   updateWireCacheFromSnapshot,
 } from '../shared/carChaosNet.ts';
+import { decodeNetFrame, encodeInputPacket } from '../shared/netcode.ts';
 import {
   CarConfig,
   CarRarity,
@@ -43,7 +43,7 @@ export function setConfiguredServerUrl(url: string): void {
   }
 }
 
-export const DEFAULT_APK_SERVER_URL = 'https://zooxgt.onrender.com';
+export const DEFAULT_APK_SERVER_URL = 'https://zooxgtp.onrender.com';
 
 export function isCapacitorNative(): boolean {
   if (typeof window === 'undefined') return false;
@@ -72,6 +72,35 @@ function getWsUrl(): string {
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws`;
+}
+
+export function getActiveServerInfo(): { url: string; label: string; isCustom: boolean } {
+  const custom = getConfiguredServerUrl();
+  if (custom) {
+    try {
+      return { url: custom, label: new URL(custom).host, isCustom: true };
+    } catch {
+      return { url: custom, label: custom, isCustom: true };
+    }
+  }
+  const envUrl = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SERVER_URL;
+  if (envUrl) {
+    const clean = envUrl.replace(/\/$/, '');
+    try {
+      return { url: clean, label: new URL(clean).host, isCustom: true };
+    } catch {
+      return { url: clean, label: clean, isCustom: true };
+    }
+  }
+  if (isCapacitorNative()) {
+    try {
+      return { url: DEFAULT_APK_SERVER_URL, label: new URL(DEFAULT_APK_SERVER_URL).host, isCustom: false };
+    } catch {
+      return { url: DEFAULT_APK_SERVER_URL, label: DEFAULT_APK_SERVER_URL, isCustom: false };
+    }
+  }
+  const host = typeof window !== 'undefined' ? window.location.host : 'locale';
+  return { url: '', label: host || 'locale', isCustom: false };
 }
 
 export function getStoredToken(): string {
@@ -464,6 +493,7 @@ export class MultiplayerClient {
   private reconnectAttempt = 0;
   private lastMsgAt = 0;
   private lastPingIntervalAt = 0;
+  private lastPingSentAt = 0;
   private pingSeq = 0;
   private badRttCount = 0;
   private rttSamples: number[] = [];
@@ -551,7 +581,19 @@ export class MultiplayerClient {
   }
 
   public subscribeSnapshot(listener: (snapshot: MatchSnapshot) => void): () => void {
+    const wasEmpty = this.snapshotListeners.size === 0;
     this.snapshotListeners.add(listener);
+    if (wasEmpty && this.ws && this.ws.readyState === WebSocket.OPEN && this.rttSamples.length < 3) {
+      const targetWs = this.ws;
+      const tid = window.setTimeout(() => {
+        if (this.ws !== targetWs || targetWs.readyState !== WebSocket.OPEN) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const now = performance.now();
+        this.lastPingSentAt = now;
+        this.send({ type: 'ping', t: now, seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
+      }, 500);
+      this.warmupTimers.push(tid);
+    }
     return () => {
       this.snapshotListeners.delete(listener);
     };
@@ -640,6 +682,7 @@ export class MultiplayerClient {
       const openNow = performance.now();
       this.lastMsgAt = openNow;
       this.lastPingIntervalAt = openNow;
+      this.lastPingSentAt = openNow;
       this.badRttCount = 0;
       this.rttSamples = [];
       this.clearWarmupTimers();
@@ -656,10 +699,11 @@ export class MultiplayerClient {
           return;
         }
         // If the device JS thread froze (e.g. mobile GPU shader compilation), do not treat that as network loss
-        if (intervalDelta > 2200) {
+        if (intervalDelta > 4500) {
           this.lastMsgAt = now;
         }
-        const staleLimit = this.snapshotListeners.size > 0 ? 12000 : 18000;
+        const inMatch = this.snapshotListeners.size > 0;
+        const staleLimit = inMatch ? 12000 : 35000;
         if (now - this.lastMsgAt > staleLimit) {
           this.handlers.onConnectionIssue?.('Connessione al server interrotta.');
           try {
@@ -669,15 +713,28 @@ export class MultiplayerClient {
           }
           return;
         }
-        this.pingSeq += 1;
-        this.send({ type: 'ping', t: now, seq: this.pingSeq, rttMs: Math.round(this.rttMs) });
-      }, 1000);
+        const pingIntervalMs = inMatch ? 4000 : 15000;
+        if (now - this.lastPingSentAt >= pingIntervalMs) {
+          this.lastPingSentAt = now;
+          this.pingSeq += 1;
+          this.send({ type: 'ping', t: now, seq: this.pingSeq, rttMs: Math.round(this.rttMs) });
+        }
+      }, 2000);
     };
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
       this.lastMsgAt = performance.now();
       if (typeof ev.data !== 'string') {
+        const frame = decodeNetFrame(ev.data as ArrayBuffer | Uint8Array);
+        if (frame && this.snapshotListeners.size > 0) {
+          const fakeSnap = {
+            netOnly: true,
+            netFrame: frame,
+            tick: frame.simStep,
+          } as unknown as MatchSnapshot;
+          this.snapshotListeners.forEach((fn) => fn(fakeSnap));
+        }
         return;
       }
       try {
@@ -688,6 +745,7 @@ export class MultiplayerClient {
               if (typeof document !== 'undefined' && document.visibilityState === 'hidden') break;
               const sample = Math.max(4, Math.min(5000, performance.now() - msg.t));
               if (sample < 2500) {
+                const wasFirst = this.rttSamples.length === 0;
                 this.rttSamples.push(sample);
                 if (this.rttSamples.length > 8) this.rttSamples.shift();
                 const sorted = [...this.rttSamples].sort((a, b) => a - b);
@@ -695,9 +753,19 @@ export class MultiplayerClient {
                 const qIdx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.25));
                 const filtered = sorted[qIdx];
                 this.rttMs =
-                  this.rttSamples.length <= 2
+                  this.rttSamples.length <= 2 || filtered < this.rttMs * 0.75
                     ? filtered
                     : this.rttMs * 0.6 + filtered * 0.4;
+                if (wasFirst && sample > 150 && this.ws === ws && ws.readyState === WebSocket.OPEN) {
+                  const confirmTid = window.setTimeout(() => {
+                    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+                    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+                    const now = performance.now();
+                    this.lastPingSentAt = now;
+                    this.send({ type: 'ping', t: now, seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
+                  }, 900);
+                  this.warmupTimers.push(confirmTid);
+                }
               }
               if (sample >= 1200 && this.rttMs >= 900) {
                 this.badRttCount += 1;
@@ -729,12 +797,14 @@ export class MultiplayerClient {
           case 'authed':
             this.reconnectAttempt = 0;
             this.clearWarmupTimers();
-            for (const delay of [200, 550, 950]) {
+            {
               const tid = window.setTimeout(() => {
                 if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
                 if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-                this.send({ type: 'ping', t: performance.now(), seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
-              }, delay);
+                const now = performance.now();
+                this.lastPingSentAt = now;
+                this.send({ type: 'ping', t: now, seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
+              }, 1400);
               this.warmupTimers.push(tid);
             }
             this.handlers.onAuthed?.(msg.playerId);
@@ -842,8 +912,10 @@ export class MultiplayerClient {
   }
 
   public sendInput(input: PlayerInput): void {
-    if (input.steps) {
-      this.send({ type: 'cs_in', d: encodeCompactInput(input) });
+    if (input.steps !== undefined) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(encodeInputPacket(input.steps, input.netInterpMs ?? 0));
+      }
       return;
     }
     this.send({ type: 'input', input });

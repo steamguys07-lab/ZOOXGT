@@ -13,9 +13,9 @@ import {
   CIRCUIT_ITEM_BOXES,
   CIRCUIT_TRACK_ID,
   setCircuitTrack,
-} from '../shared/circuitMap.ts';
+} from '../shared/trackMap.ts';
 import type { CircuitTrackId } from '../shared/types.ts';
-import { BabylonCircuitWorldBuilder } from './babylonCircuitWorld.ts';
+import { BabylonTrackWorldBuilder as BabylonCircuitWorldBuilder } from './babylonTrackWorld.ts';
 
 const previewCache = new Map<CircuitTrackId, string>();
 const inFlight = new Map<CircuitTrackId, Promise<string | null>>();
@@ -67,6 +67,9 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
     if (trackId === 'ring') {
       camera.position.set(-30, 24, 54);
       camera.setTarget(new Vector3(68, 4.0, -195));
+    } else if (trackId === 'candy') {
+      camera.position.set(-18, 14.5, 44);
+      camera.setTarget(new Vector3(28, 4.5, -160));
     } else {
       camera.position.set(-19, 15.5, 42);
       camera.setTarget(new Vector3(44, 4.0, -210));
@@ -202,10 +205,12 @@ export function useTrackPreview(trackId: CircuitTrackId): string | null {
           setSrc(url);
         }
         if (!cancelled && !previewCapturePaused) {
-          const other: CircuitTrackId = trackId === 'classic' ? 'ring' : 'classic';
-          if (!previewCache.has(other)) {
-            window.setTimeout(() => void captureTrackPreview(other), 120);
-          }
+          const others: CircuitTrackId[] = (['classic', 'ring', 'candy'] as CircuitTrackId[]).filter(
+            (id) => id !== trackId && !previewCache.has(id),
+          );
+          others.forEach((other, idx) => {
+            window.setTimeout(() => void captureTrackPreview(other), 120 * (idx + 1));
+          });
         }
       });
     }, 60);

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { getTrackMinimapLayout } from '../shared/circuitMap.ts';
+import { getTrackMinimapLayout } from '../shared/trackMap.ts';
 import type { CircuitTrackId } from '../shared/types.ts';
 import { useTrackPreview } from '../game/trackPreviewCapture.ts';
 
@@ -60,9 +60,11 @@ export const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
       className="w-full h-full flex items-center justify-center"
       style={{
         background:
-          trackId === 'ring'
-            ? 'radial-gradient(circle at 65% 35%, #155E75 0%, #0C2B5E 55%, #06133A 100%)'
-            : 'radial-gradient(circle at 50% 45%, #1D4ED8 0%, #0E2A7D 58%, #06133A 100%)',
+          trackId === 'candy'
+            ? 'radial-gradient(circle at 50% 45%, #FF7EB6 0%, #7A3CFF 58%, #2E1065 100%)'
+            : trackId === 'ring'
+              ? 'radial-gradient(circle at 65% 35%, #155E75 0%, #0C2B5E 55%, #06133A 100%)'
+              : 'radial-gradient(circle at 50% 45%, #1D4ED8 0%, #0E2A7D 58%, #06133A 100%)',
       }}
     >
       <svg viewBox="0 0 160 90" className="w-full h-full p-1" aria-label={alt}>

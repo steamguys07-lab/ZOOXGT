@@ -29,6 +29,7 @@ import {
 import { GameEngine } from '../game/GameEngine.ts';
 import { soundEngine } from '../game/audio.ts';
 import { setTrackPreviewPaused } from '../game/trackPreviewCapture.ts';
+import { getActiveServerInfo } from '../services/api.ts';
 import { resolveWorldDef } from '../shared/levels.ts';
 import {
   BotDifficulty,
@@ -349,7 +350,7 @@ export const GameView: React.FC<GameViewProps> = ({
       }
     };
     update();
-    const id = window.setInterval(update, 1000);
+    const id = window.setInterval(update, 2500);
     return () => window.clearInterval(id);
   }, [isLocalMode, getNetworkRttMs]);
 
@@ -491,10 +492,11 @@ export const GameView: React.FC<GameViewProps> = ({
             ? 'missile-warn-med'
             : 'missile-warn-slow';
 
+  const activeServer = !isLocalMode ? getActiveServerInfo() : null;
   const pingBadge =
     !isLocalMode && pingMs !== null ? (
       <div
-        title={`Ping: ${pingMs} ms`}
+        title={`Ping: ${pingMs} ms (${activeServer?.label ?? 'locale'})`}
         className={`rounded-lg border border-[#38BDF8]/40 bg-[#06133A]/75 px-1.5 py-0.5 font-mono-num text-[9.5px] sm:text-[10.5px] font-extrabold flex items-center gap-0.5 leading-none shrink-0 ${
           pingMs <= 120 ? 'text-emerald-300' : pingMs <= 240 ? 'text-amber-300' : 'text-rose-400'
         }`}
@@ -581,7 +583,11 @@ export const GameView: React.FC<GameViewProps> = ({
               {introElapsedSec < introTrackPhase ? (
                 <div className="rounded-xl bg-[#06133A]/90 border-2 border-amber-400/80 px-3.5 py-2 shadow-lg">
                   <p className="font-display text-[10px] sm:text-xs font-extrabold uppercase tracking-widest text-amber-300">
-                    {cc.trackId === 'ring' ? 'Zoox Ring' : 'Circuito Gran Premio'}
+                    {cc.trackId === 'candy'
+                      ? 'Candy World'
+                      : cc.trackId === 'ring'
+                        ? 'Zoox Ring'
+                        : 'Circuito Gran Premio'}
                   </p>
                   <p className="font-display text-sm sm:text-lg font-extrabold text-white text-stroke-sm">
                     Linea di Partenza

@@ -1195,7 +1195,7 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
 export type CircuitWeather = 'sunny' | 'rain' | 'storm' | 'windy' | 'foggy';
 export type CircuitTimeOfDay = 'day' | 'sunset' | 'night';
-export type CircuitTrackId = 'classic' | 'ring';
+export type CircuitTrackId = 'classic' | 'ring' | 'candy';
 export type CarChaosRaceFormat = 'standard' | 'knockout';
 export type CarChaosKnockoutIntervalSec = 15 | 20 | 25 | 30;
 
@@ -1850,6 +1850,7 @@ export interface PlayerInput {
   drift?: boolean;
   useItem?: boolean;
   useItem2?: boolean;
+  netInterpMs?: number;
 }
 
 export interface PlayerSimState {
@@ -2098,6 +2099,8 @@ export interface MatchSnapshot {
   infection?: InfectionMatchState;
   hideSeek?: HideSeekMatchState;
   carChaos?: CarChaosMatchState;
+  netOnly?: boolean;
+  netFrame?: import('./netcode.ts').NetFrame;
 }
 
 export interface RoomMember {

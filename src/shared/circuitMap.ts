@@ -653,7 +653,7 @@ function createTrack(
   };
 }
 
-const TRACKS: Record<CircuitTrackId, TrackData> = {
+const TRACKS: Record<'classic' | 'ring', TrackData> = {
   classic: createTrack(
     'classic',
     CLASSIC_CONTROLS,

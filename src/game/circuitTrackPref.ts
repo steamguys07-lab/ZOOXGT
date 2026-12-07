@@ -4,7 +4,10 @@ const KEY = 'zoox_circuit_track';
 
 export function getPreferredCircuitTrack(): CircuitTrackId {
   try {
-    return localStorage.getItem(KEY) === 'ring' ? 'ring' : 'classic';
+    const val = localStorage.getItem(KEY);
+    if (val === 'ring') return 'ring';
+    if (val === 'candy') return 'candy';
+    return 'classic';
   } catch {
     return 'classic';
   }

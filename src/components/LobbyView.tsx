@@ -116,12 +116,20 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
   const teams = Array.from({ length: teamCount }, (_, i) => i);
   const worldDef = resolveWorldDef(room.worldId);
   const ccCfg = room.carChaosSettings || DEFAULT_CARCHAOS_SETTINGS;
-  const activeTrackId: CircuitTrackId = ccCfg.trackId === 'ring' ? 'ring' : 'classic';
-  const activeTrackName = activeTrackId === 'ring' ? 'Zoox Ring' : worldDef.name;
+  const activeTrackId: CircuitTrackId =
+    ccCfg.trackId === 'candy' ? 'candy' : ccCfg.trackId === 'ring' ? 'ring' : 'classic';
+  const activeTrackName =
+    activeTrackId === 'candy'
+      ? 'Candy World'
+      : activeTrackId === 'ring'
+        ? 'Zoox Ring'
+        : worldDef.name;
   const activeTrackDesc =
-    activeTrackId === 'ring'
-      ? 'Zoox Ring · Lago, Villaggio & Tornanti'
-      : 'Circuito Gran Premio · Rampe & Potenziamenti';
+    activeTrackId === 'candy'
+      ? 'Candy World · Donut Hairpin & Syrup Canyon'
+      : activeTrackId === 'ring'
+        ? 'Zoox Ring · Lago, Villaggio & Tornanti'
+        : 'Circuito Gran Premio · Rampe & Potenziamenti';
   const handleSelectTrack = (tId: CircuitTrackId) => {
     if (!isHost) return;
     setPreferredCircuitTrack(tId);
@@ -255,7 +263,14 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
           <div className="rounded-full border-2 border-[#38BDF8]/70 bg-[#071645]/95 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 sm:gap-2 shadow min-w-0">
             <span
               className="w-2.5 h-2.5 rounded-full border border-white/60 shrink-0"
-              style={{ backgroundColor: activeTrackId === 'ring' ? '#38BDF8' : worldDef.themeColor }}
+              style={{
+                backgroundColor:
+                  activeTrackId === 'candy'
+                    ? '#FF7EB6'
+                    : activeTrackId === 'ring'
+                      ? '#38BDF8'
+                      : worldDef.themeColor,
+              }}
             />
             <span className="truncate max-w-[140px] sm:max-w-[200px]">{activeTrackName}</span>
             <span className="hidden md:inline text-sky-300/80">
@@ -271,6 +286,7 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
                 [
                   ['classic', 'Gran Premio'],
                   ['ring', 'Zoox Ring'],
+                  ['candy', 'Candy World'],
                 ] as const
               ).map(([tId, lbl]) => (
                 <button
@@ -486,7 +502,13 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
                   <div
                     className="w-16 h-10 rounded-lg border border-[#07153D] overflow-hidden shrink-0"
                     style={{
-                      background: `linear-gradient(135deg, ${worldDef.skyTop} 0%, ${activeTrackId === 'ring' ? '#38BDF8' : worldDef.themeColor} 100%)`,
+                      background: `linear-gradient(135deg, ${worldDef.skyTop} 0%, ${
+                        activeTrackId === 'candy'
+                          ? '#FF7EB6'
+                          : activeTrackId === 'ring'
+                            ? '#38BDF8'
+                            : worldDef.themeColor
+                      } 100%)`,
                     }}
                   >
                     <TrackPreviewImage
@@ -505,11 +527,12 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
-                      ['classic', 'Circuito Gran Premio'],
-                      ['ring', 'Zoox Ring (nuova)'],
+                      ['classic', 'Gran Premio'],
+                      ['ring', 'Zoox Ring'],
+                      ['candy', 'Candy World'],
                     ] as const
                   ).map(([tId, tLbl]) => (
                     <button

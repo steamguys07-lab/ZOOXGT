@@ -677,7 +677,7 @@ export const SettingsScreen: React.FC<{
                       setServerUrl(e.target.value);
                       setServerSavedMsg('');
                     }}
-                    placeholder="https://tuo-server-zoox.example.com"
+                    placeholder="https://zooxgtp.onrender.com"
                     className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#06133A]/85 border-2 border-[#07153D] text-xs font-mono-num text-white placeholder:text-sky-200/50"
                   />
                   <button
@@ -695,6 +695,19 @@ export const SettingsScreen: React.FC<{
                   >
                     Salva
                   </button>
+                  {serverUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServerUrl('');
+                        setConfiguredServerUrl('');
+                        setServerSavedMsg('Ripristinato server predefinito! Ricarica la pagina.');
+                      }}
+                      className="game-btn game-btn-blue px-3 py-2 rounded-xl font-display text-xs font-extrabold uppercase text-stroke-sm shrink-0"
+                    >
+                      Reset
+                    </button>
+                  )}
                 </div>
                 {serverSavedMsg && (
                   <p className="text-[11px] font-extrabold text-emerald-300">{serverSavedMsg}</p>

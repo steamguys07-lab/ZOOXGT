@@ -653,6 +653,24 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
   const heldItem2 = localPlayer?.carHeldItem2;
   const heldMeta2 = heldItem2 ? CAR_POWERUP_META[heldItem2] : null;
 
+  useEffect(() => {
+    if (!heldItem && (itemHeldRef.current || itemPointerId.current !== null)) {
+      itemPointerId.current = null;
+      itemHeldRef.current = false;
+      setItemHeld(false);
+      if (engineRef.current) engineRef.current.input.useItem = false;
+    }
+  }, [heldItem, engineRef]);
+
+  useEffect(() => {
+    if (!heldItem2 && (item2HeldRef.current || item2PointerId.current !== null)) {
+      item2PointerId.current = null;
+      item2HeldRef.current = false;
+      setItem2Held(false);
+      if (engineRef.current) engineRef.current.input.useItem2 = false;
+    }
+  }, [heldItem2, engineRef]);
+
   return (
     <div
       ref={controlsContainerRef}

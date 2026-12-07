@@ -617,10 +617,9 @@ export async function buildCircuitSceneryAsync(
       sm.emissiveColor = new Color3(0.55, 0.55, 0.55);
       sm.specularColor = Color3.Black();
       ctx.mats.push(sm);
-      for (const f of [-1, 1]) {
-        const plane = MeshBuilder.CreatePlane('sc_arch_sign', { width: half * 2 + 1.2, height: 2.0 }, scene);
+      for (const f of [-1, 1] as const) {
+        const plane = createBannerSignQuad('sc_arch_sign', half * 2 + 1.2, 2.0, f, scene);
         plane.position.set(0, topY, f * 0.54);
-        plane.rotation.y = f > 0 ? Math.PI : 0;
         plane.material = sm;
         plane.parent = node;
         ctx.meshes.push(plane);
@@ -753,7 +752,7 @@ export async function buildCircuitSceneryAsync(
       }
       const mi = n++ % titles.length;
       const yawFace = Math.atan2(side * p.rx, side * p.rz);
-      const b = MeshBuilder.CreatePlane('sc_bb', { width: 11, height: 2.8 }, scene);
+      const b = createBannerSignQuad('sc_bb', 11, 2.8, -1, scene);
       b.position.set(p.x, p.y + 4.4, p.z);
       b.rotation.y = yawFace;
       byMat[mi].push(b);
@@ -1106,4 +1105,39 @@ export async function buildCircuitSceneryAsync(
     }
     quad.forEach((list, qi) => ctx.mergeChunk(`sc_mtn_q${qi}`, list));
   }
+}
+
+function createBannerSignQuad(
+  name: string,
+  width: number,
+  height: number,
+  facing: -1 | 1,
+  scene: Scene,
+): Mesh {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const lx = facing < 0 ? hw : -hw;
+  const rx = facing < 0 ? -hw : hw;
+  const positions = [
+    lx, -hh, 0,
+    rx, -hh, 0,
+    rx, hh, 0,
+    lx, hh, 0,
+  ];
+  const uvs = [0, 0, 1, 0, 1, 1, 0, 1];
+  const indices = [0, 1, 2, 0, 2, 3];
+  const normals = [
+    0, 0, facing,
+    0, 0, facing,
+    0, 0, facing,
+    0, 0, facing,
+  ];
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.uvs = uvs;
+  vd.indices = indices;
+  vd.normals = normals;
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh);
+  return mesh;
 }

@@ -28,6 +28,12 @@ export const CIRCUIT_TRACK_META: Record<
     subtitle: 'Lago alpino, villaggio, chicane & tornanti',
     gradient: 'linear-gradient(135deg, #06B6D4 0%, #0F766E 100%)',
   },
+  candy: {
+    id: 'candy',
+    name: 'Candy World',
+    subtitle: 'Mondo di caramelle, Donut Hairpin & Syrup Canyon',
+    gradient: 'linear-gradient(135deg, #FF7EB6 0%, #7A3CFF 100%)',
+  },
 };
 
 interface MapPickerModalProps {

@@ -6,7 +6,7 @@ import {
   CIRCUIT_MINIMAP_POINTS,
   CIRCUIT_SAMPLES,
   CIRCUIT_TRACK_ID,
-} from '../shared/circuitMap.ts';
+} from '../shared/trackMap.ts';
 import type { PlayerSimState } from '../shared/types.ts';
 
 interface CarChaosMinimapProps {

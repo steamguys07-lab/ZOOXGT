@@ -18,23 +18,19 @@ import {
 import {
   CAR_FIXED_DT,
   CarChaosWorld,
-  CarKinematicsState,
   INTRO_CAR_STEP_SEC,
   INTRO_LINEUP_PHASE_SEC,
   INTRO_TRACK_PHASE_SEC,
-  RemoteCarProxyState,
-  advanceRemoteCarProxy,
   driveCarChaosBots,
   getBotCarModelForDifficulty,
-  resolveCarBodyPair,
-  stepCarPhysicsKinematics,
 } from '../shared/carChaosSim.ts';
 import {
   CIRCUIT_FINISH_SAMPLE_IDX,
   CIRCUIT_SAMPLES,
+  isForkJunctionOpen,
   projectToCircuit,
   setCircuitTrack,
-} from '../shared/circuitMap.ts';
+} from '../shared/trackMap.ts';
 import { getPreferredCircuitTrack } from './circuitTrackPref.ts';
 import {
   COMPLEX_BOT_WAYPOINTS,
@@ -42,6 +38,17 @@ import {
   hasComplexLineOfSight,
 } from '../shared/complexMap.ts';
 import { HideSeekWorld } from '../shared/hideSeekSim.ts';
+import {
+  CarPredictor,
+  NF_DESTROYED,
+  NF_FINISHED,
+  NF_SHORTCUT,
+  SnapshotInterpolator,
+  jsonSnapshotToNetFrame,
+  projectileNumericId,
+  quantizeAxis,
+} from '../shared/netcode.ts';
+import type { NetFrame } from '../shared/netcode.ts';
 import { InfectionWorld } from '../shared/infectionSim.ts';
 import { LAB_BOT_WAYPOINTS, LAB_DEVICES } from '../shared/labMap.ts';
 import { resolveWorldDef } from '../shared/levels.ts';
@@ -89,7 +96,7 @@ import {
   createCarContactShadowMesh,
   updateCarContactShadowSize,
 } from './carShadow.ts';
-import { BabylonCircuitWorldBuilder } from './babylonCircuitWorld.ts';
+import { BabylonTrackWorldBuilder as BabylonCircuitWorldBuilder } from './babylonTrackWorld.ts';
 import { BabylonComplexWorldBuilder } from './babylonComplexWorld.ts';
 import { BabylonLabWorldBuilder } from './babylonLabWorld.ts';
 import { BabylonWorldBuilder } from './babylonWorlds.ts';
@@ -227,54 +234,29 @@ export class GameEngine {
   private quality: GraphicsQuality = 'medium';
   private callbacks: EngineCallbacks = {};
 
-  // Multiplayer CarChaos step-indexed client prediction & snapshot interpolation buffer
-  private smoothedRttSec = 0.045;
-  private predSimStep = 0;
-  private predTimeScale = 1.0;
+  // Multiplayer CarChaos netcode: client-side prediction + server reconciliation (predictor),
+  // entity interpolation of remote cars/projectiles on the sim timeline (netInterp)
+  private predictor = new CarPredictor();
+  private netInterp = new SnapshotInterpolator();
   private lastServerTick = 0;
-  private lastSnapServerMs = 0;
-  private serverClockOffsetMs: number | null = null;
-  private snapClockSamples = 0;
-  private snapJitterMs = 10;
-  private localCarPred: CarKinematicsState | null = null;
-  private localCarPredPrev: {
-    pos: { x: number; y: number; z: number };
-    yaw: number;
-    speed: number;
-    steerAngle: number;
-    pitch: number;
-    roll: number;
-    suspPos: number;
-    slipRatio: number;
-  } | null = null;
-  private predAcc = 0;
+  private latestNetFrame: NetFrame | null = null;
+  private lastNetFrameMs = 0;
+  private slotToPlayerId = new Map<number, string>();
+  private playerIdToSlot = new Map<string, number>();
+  private stepsSinceSend = 0;
+  private lastHeartbeatMs = 0;
   private pendingUseItemEdge = false;
   private pendingUseItem2Edge = false;
-  private localCarInputHistory: Array<{
-    simStep: number;
-    dt: number;
-    input: PlayerInput;
-    finished: boolean;
-  }> = [];
-  private predErrX = 0;
-  private predErrY = 0;
-  private predErrZ = 0;
-  private predErrYaw = 0;
+  private inputSeqCounter = 0;
   private prevSentUseItem = false;
   private prevSentUseItem2 = false;
   private pendingNetUseItem = false;
   private pendingNetUseItem2 = false;
   private prevSentMoveX = 0;
   private prevSentMoveZ = 0;
-  private snapBuffer: Array<{ recvMs: number; serverMs: number; snap: MatchSnapshot }> = [];
-  private interpDelayMs = 96;
-  private remoteVisErr: Map<
-    string,
-    { x: number; y: number; z: number; yaw: number; wasExtrap: boolean }
-  > = new Map();
-  private predOpponents: Map<string, RemoteCarProxyState> = new Map();
-  private remoteColBump: Map<string, { dx: number; dz: number; dyaw: number; timer: number }> =
-    new Map();
+  private get localCarPred() {
+    return this.predictor.state;
+  }
   private localColFxCooldown: Map<string, number> = new Map();
   private cachedItemBoxes: CarItemBoxState[] = [];
   private cachedStandings: CarStandingEntry[] = [];
@@ -954,14 +936,16 @@ export class GameEngine {
     this.soloWithCPU = false;
     this.localPlayerId = localPlayerId;
     const initTime = performance.now();
-    const initServerMs = initialSnapshot.serverTimeMs ?? initialSnapshot.elapsedMs ?? initTime;
     this.latestServerSnap = initialSnapshot;
     this.lastServerSnapTime = initTime;
     this.lastServerTick = initialSnapshot.tick;
-    this.lastSnapServerMs = initServerMs;
-    this.serverClockOffsetMs = initServerMs - initTime;
-    this.snapClockSamples = 1;
-    this.snapBuffer = [{ recvMs: initTime, serverMs: initServerMs, snap: initialSnapshot }];
+    this.netInterp.reset();
+    this.predictor.deactivate();
+    this.latestNetFrame = null;
+    this.lastNetFrameMs = 0;
+    this.slotToPlayerId.clear();
+    this.playerIdToSlot.clear();
+    this.rebuildSlotMap(initialSnapshot);
     this.cacheCosmeticsFromSnap(initialSnapshot);
     if (initialSnapshot.carChaos) {
       if (initialSnapshot.carChaos.itemBoxes.length > 0) {
@@ -1042,43 +1026,6 @@ export class GameEngine {
     );
   }
 
-  private buildRemoteCarProxy(p: PlayerSimState): RemoteCarProxyState {
-    const modelId = this.getCachedModelId(p);
-    const baseCfg =
-      this.cachedCarCosmetics.get(p.playerId)?.carConfig ?? p.carConfig ?? DEFAULT_CAR_CONFIG;
-    const carConfig: CarConfig = baseCfg.modelId === modelId ? baseCfg : { ...baseCfg, modelId };
-    const initProj = projectToCircuit(
-      p.pos.x,
-      p.pos.z,
-      Boolean(p.carOnShortcut),
-      p.carSampleHint ?? CIRCUIT_FINISH_SAMPLE_IDX,
-    );
-    return {
-      carConfig,
-      pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
-      vx: p.vel.x,
-      vz: p.vel.z,
-      yaw: p.yaw,
-      yawVel: p.carYawVel ?? 0,
-      speed: p.carSpeed ?? Math.hypot(p.vel.x, p.vel.z),
-      suspVel: p.carSuspVel ?? 0,
-      grounded: p.grounded,
-      onShortcut: p.carOnShortcut ?? initProj.onShortcut,
-      sampleHint: p.carSampleHint ?? initProj.sample.idx,
-      finished: Boolean(p.finished),
-    };
-  }
-
-  private buildActiveRemoteProxies(snap: MatchSnapshot): Map<string, RemoteCarProxyState> {
-    const map = new Map<string, RemoteCarProxyState>();
-    for (const p of snap.players) {
-      if (p.playerId === this.localPlayerId) continue;
-      if (p.finished || p.carEliminated || (p.carDestroyedTimer ?? 0) > 0) continue;
-      map.set(p.playerId, this.buildRemoteCarProxy(p));
-    }
-    return map;
-  }
-
   private hydrateCompactCarChaos(snap: MatchSnapshot): MatchSnapshot {
     if (this.carChaosSim || !snap.carChaos) return snap;
     const cc = snap.carChaos;
@@ -1111,154 +1058,188 @@ export class GameEngine {
     };
   }
 
-  private syncPrevToCurrPred(): void {
-    const p = this.localCarPred;
-    if (!p) {
-      this.localCarPredPrev = null;
-      return;
-    }
-    this.localCarPredPrev = {
-      pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
-      yaw: p.yaw,
-      speed: p.speed,
-      steerAngle: p.steerAngle,
-      pitch: p.pitch,
-      roll: p.roll,
-      suspPos: p.suspPos,
-      slipRatio: p.slipRatio,
-    };
+  private getInterpolatedLocalCarPose(includeErr = true) {
+    return this.predictor.getRenderPose(includeErr);
   }
 
-  private getInterpolatedLocalCarPose(includeErr = true): {
-    x: number;
-    y: number;
-    z: number;
-    yaw: number;
-    speed: number;
-    steerAngle: number;
-    pitch: number;
-    roll: number;
-    suspPos: number;
-    slipRatio: number;
-  } | null {
-    const curr = this.localCarPred;
-    if (!curr) return null;
-    const prev = this.localCarPredPrev;
-    const alpha = prev ? Math.max(0, Math.min(1, this.predAcc / CAR_FIXED_DT)) : 1;
-    const errX = includeErr ? this.predErrX : 0;
-    const errY = includeErr ? this.predErrY : 0;
-    const errZ = includeErr ? this.predErrZ : 0;
-    const errYaw = includeErr ? this.predErrYaw : 0;
-
-    if (!prev || alpha >= 0.9999) {
-      return {
-        x: curr.pos.x + errX,
-        y: curr.pos.y + errY,
-        z: curr.pos.z + errZ,
-        yaw: wrapAngleRad(curr.yaw + errYaw),
-        speed: curr.speed,
-        steerAngle: curr.steerAngle,
-        pitch: curr.pitch,
-        roll: curr.roll,
-        suspPos: curr.suspPos,
-        slipRatio: curr.slipRatio,
-      };
+  private rebuildSlotMap(snap: MatchSnapshot): void {
+    if (this.slotToPlayerId.size === snap.players.length) return;
+    this.slotToPlayerId.clear();
+    this.playerIdToSlot.clear();
+    for (const p of snap.players) {
+      this.slotToPlayerId.set(p.slotIndex, p.playerId);
+      this.playerIdToSlot.set(p.playerId, p.slotIndex);
+      const cfg =
+        this.carRigs.get(p.playerId)?.normalizedCfg ||
+        this.cachedCarCosmetics.get(p.playerId)?.carConfig ||
+        p.carConfig;
+      if (cfg) {
+        this.predictor.setSlotCarConfig(p.slotIndex, cfg);
+      }
     }
+  }
 
-    const dyaw = wrapAngleRad(curr.yaw - prev.yaw);
-    return {
-      x: prev.pos.x + (curr.pos.x - prev.pos.x) * alpha + errX,
-      y: prev.pos.y + (curr.pos.y - prev.pos.y) * alpha + errY,
-      z: prev.pos.z + (curr.pos.z - prev.pos.z) * alpha + errZ,
-      yaw: wrapAngleRad(prev.yaw + dyaw * alpha + errYaw),
-      speed: prev.speed + (curr.speed - prev.speed) * alpha,
-      steerAngle: prev.steerAngle + (curr.steerAngle - prev.steerAngle) * alpha,
-      pitch: prev.pitch + (curr.pitch - prev.pitch) * alpha,
-      roll: prev.roll + (curr.roll - prev.roll) * alpha,
-      suspPos: prev.suspPos + (curr.suspPos - prev.suspPos) * alpha,
-      slipRatio: prev.slipRatio + (curr.slipRatio - prev.slipRatio) * alpha,
-    };
+  /** Overlay the freshest 30 Hz binary state on a (10 Hz) JSON snapshot so HUD/minimap/camera see current data. */
+  private patchSnapWithNet(snap: MatchSnapshot): MatchSnapshot {
+    const f = this.latestNetFrame;
+    if (!f || !snap.carChaos || snap.status !== 'playing') return snap;
+    if (f.simStep < (snap.carChaos.simStep ?? 0)) return snap;
+    const bySlot = new Map(f.cars.map((c) => [c.slot, c]));
+    const players = snap.players.map((pl) => {
+      const c = bySlot.get(pl.slotIndex);
+      if (!c) return pl;
+      return {
+        ...pl,
+        pos: { x: c.x, y: c.y, z: c.z },
+        vel: { x: c.vx, y: c.vy, z: c.vz },
+        yaw: c.yaw,
+        carSpeed: c.speed,
+        carSteer: c.steer,
+        carPitch: c.pitch,
+        carRoll: c.roll,
+        carSuspOffset: c.susp,
+        carSlipRatio: c.slip,
+        carYawVel: c.yawVel,
+        carTurboTimer: c.turbo,
+        carSlowTimer: c.slow,
+        carOnShortcut: (c.flags & NF_SHORTCUT) !== 0,
+        carSampleHint: c.sampleHint,
+      };
+    });
+    return { ...snap, players };
   }
 
   public setNetworkRttMs(rttMs: number): void {
-    if (!Number.isFinite(rttMs)) return;
-    const clampedSec = Math.min(0.32, Math.max(0.012, rttMs / 1000));
-    this.smoothedRttSec = this.smoothedRttSec * 0.7 + clampedSec * 0.3;
+    this.predictor.setMeasuredRtt(rttMs);
   }
 
   public pushServerSnapshot(rawSnap: MatchSnapshot): void {
     const now = performance.now();
-    const prevStatus = this.latestServerSnap?.status;
+    if (rawSnap.netOnly && rawSnap.netFrame) {
+      this.handleNetFrame(rawSnap.netFrame, now, false);
+      return;
+    }
     if (
       this.lastServerTick > 0 &&
       rawSnap.tick <= this.lastServerTick &&
-      rawSnap.status === prevStatus &&
+      rawSnap.status === this.latestServerSnap?.status &&
       rawSnap.tick > 1
     ) {
       return;
     }
     this.lastServerTick = rawSnap.tick;
 
-    // Reset clock/buffer cleanly when phase transitions (e.g. countdown wall clock -> playing simTimeMs)
-    if (prevStatus && prevStatus !== rawSnap.status) {
-      this.snapBuffer = [];
-      this.serverClockOffsetMs = null;
-      this.snapClockSamples = 0;
-      this.lastSnapServerMs = 0;
-      this.remoteVisErr.clear();
-    }
-
     const snap = this.hydrateCompactCarChaos(rawSnap);
-    const serverMs = snap.serverTimeMs ?? snap.elapsedMs ?? now;
-    const sampleOffset = serverMs - now;
-    if (this.serverClockOffsetMs === null) {
-      this.serverClockOffsetMs = sampleOffset;
-      this.snapClockSamples = 1;
-    } else {
-      this.snapClockSamples += 1;
-      const offsetDelta = sampleOffset - this.serverClockOffsetMs;
-      const isInitial = this.snapClockSamples <= 8;
-      const clampedDelta = isInitial
-        ? offsetDelta
-        : Math.max(-45, Math.min(45, offsetDelta));
-      const offsetRate = isInitial ? 0.25 : 0.06;
-      this.serverClockOffsetMs += clampedDelta * offsetRate;
-    }
-
-    if (this.lastServerSnapTime > 0 && this.lastSnapServerMs > 0) {
-      const dtArr = now - this.lastServerSnapTime;
-      const dtSrv = serverMs - this.lastSnapServerMs;
-      if (dtArr > 0 && dtArr < 500 && dtSrv > 0 && dtSrv < 500) {
-        const jitterSample = Math.min(80, Math.abs(dtArr - dtSrv));
-        this.snapJitterMs = this.snapJitterMs * 0.85 + jitterSample * 0.15;
-        const targetDelay = Math.min(175, Math.max(84, 72 + this.snapJitterMs * 2.3));
-        this.interpDelayMs = this.interpDelayMs * 0.85 + targetDelay * 0.15;
-      }
-    }
-
-    this.latestServerSnap = snap;
-    this.lastServerSnapTime = now;
-    this.lastSnapServerMs = serverMs;
-
-    if (this.snapBuffer.length === 0 || serverMs > this.snapBuffer[this.snapBuffer.length - 1].serverMs) {
-      this.snapBuffer.push({ recvMs: now, serverMs, snap });
-    }
-    if (this.snapBuffer.length > 20) {
-      this.snapBuffer.shift();
-    }
-
+    this.rebuildSlotMap(snap);
     this.cacheCosmeticsFromSnap(snap);
-    if (snap.carChaos && !this.carChaosSim) {
-      this.reconcileLocalCarPrediction(snap);
+    if (snap.status !== 'playing' && this.predictor.active) {
+      this.predictor.deactivate();
+    }
+    this.latestServerSnap = this.patchSnapWithNet(snap);
+    this.lastServerSnapTime = now;
+
+    // Fallback: if binary frames are not flowing, feed the pipeline from the JSON snapshots
+    if (snap.carChaos && snap.status === 'playing' && now - this.lastNetFrameMs > 1200) {
+      const f = jsonSnapshotToNetFrame(snap, this.localPlayerId);
+      if (f) this.handleNetFrame(f, now, true);
     }
     this.handleEvents(snap);
   }
 
-  private getDesiredLeadSteps(): number {
-    return Math.max(
-      3,
-      Math.min(7, Math.ceil((this.smoothedRttSec * 0.5 + 0.042) / CAR_FIXED_DT)),
-    );
+  private handleNetFrame(frame: NetFrame, now: number, fromJson: boolean): void {
+    if (!fromJson) this.lastNetFrameMs = now;
+    if (!this.netInterp.push(frame, now)) return;
+    this.latestNetFrame = frame;
+    const snap = this.latestServerSnap;
+    if (!snap || !snap.carChaos || this.carChaosSim) return;
+    if (snap.status === 'playing') this.reconcileFromFrame(snap, frame, now);
+    this.latestServerSnap = this.patchSnapWithNet(snap);
+  }
+
+  private reconcileFromFrame(snap: MatchSnapshot, frame: NetFrame, now: number): void {
+    const slot = this.playerIdToSlot.get(this.localPlayerId);
+    if (slot === undefined) return;
+    const me = frame.cars.find((c) => c.slot === slot);
+    const serverP = snap.players.find((p) => p.playerId === this.localPlayerId);
+    if (!me || !serverP) return;
+    if ((me.flags & NF_DESTROYED) !== 0 || Boolean(serverP.carEliminated)) {
+      this.predictor.deactivate();
+      this.pendingUseItemEdge = false;
+      this.pendingUseItem2Edge = false;
+      this.pendingNetUseItem = false;
+      this.pendingNetUseItem2 = false;
+      this.optimisticBoxes.clear();
+      this.optimisticConsumedSlots.clear();
+      this.optimisticMissiles = [];
+      this.optimisticShockwaves = [];
+      return;
+    }
+    const cfg =
+      this.carRigs.get(serverP.playerId)?.normalizedCfg ||
+      this.predictor.state?.carConfig ||
+      this.cachedCarCosmetics.get(serverP.playerId)?.carConfig ||
+      normalizeCarConfig(serverP.carConfig || DEFAULT_CAR_CONFIG);
+    for (const pl of snap.players) {
+      const rCfg =
+        this.carRigs.get(pl.playerId)?.normalizedCfg ||
+        this.cachedCarCosmetics.get(pl.playerId)?.carConfig ||
+        pl.carConfig;
+      if (rCfg) this.predictor.setSlotCarConfig(pl.slotIndex, rCfg);
+    }
+    const finished = (me.flags & NF_FINISHED) !== 0;
+    const mx = quantizeAxis(this.input.moveX || 0);
+    const mz = quantizeAxis(this.input.moveZ || 0);
+    let respawn = false;
+    let impact = (serverP.carHitTimer ?? 0) > 0.35;
+    for (const ev of snap.events) {
+      if (ev.playerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
+        if (ev.type === 'car_respawn') {
+          respawn = true;
+        } else if (
+          ev.type === 'car_collision' ||
+          ev.type === 'car_wall_hit' ||
+          ev.type === 'car_hit' ||
+          ev.type === 'car_bomb_explode' ||
+          ev.type === 'car_lightning_hit' ||
+          ev.type === 'car_shockwave' ||
+          ev.type === 'car_oil_slip' ||
+          ev.type === 'car_mud_hit'
+        ) {
+          impact = true;
+        }
+      }
+    }
+    setCircuitTrack(snap.carChaos?.trackId ?? 'classic');
+    if (!this.predictor.active) {
+      this.predictor.init(frame, me, cfg, finished, mx, mz, now);
+      this.sendPredictedInputs(now, true);
+      return;
+    }
+    this.predictor.reconcile(frame, me, { carConfig: cfg, finished, respawn, impact, nowMs: now });
+    if (this.predictor.isBehindServer()) {
+      this.predictor.init(frame, me, cfg, finished, mx, mz, now);
+      this.sendPredictedInputs(now, true);
+    }
+    if ((serverP.carOilSpinTimer ?? 0) > (this.predictor.state?.oilSpinTimer ?? 0) + 0.1 && this.predictor.state) {
+      this.predictor.state.oilSpinTimer = serverP.carOilSpinTimer;
+      this.predictor.state.oilSpinDir = serverP.carOilSpinDir;
+    }
+  }
+
+  private sendPredictedInputs(now: number, force = false): void {
+    if (!this.onSendInput) return;
+    if (!force && this.stepsSinceSend < 2) return;
+    const steps = this.predictor.pendingSteps(48);
+    if (steps.length === 0) return;
+    this.stepsSinceSend = 0;
+    this.onSendInput({
+      ...this.input,
+      moveX: this.input.moveX,
+      moveZ: this.input.moveZ,
+      steps,
+      netInterpMs: this.netInterp.delayMs,
+    });
+    this.lastHeartbeatMs = now;
   }
 
   private getEffectiveHeldItems(serverPl?: PlayerSimState): {
@@ -1310,7 +1291,7 @@ export class GameEngine {
     if (!kind) return;
 
     const now = performance.now();
-    this.optimisticConsumedSlots.set(slot, { consumedKind: kind, expiresAt: now + 550 });
+    this.optimisticConsumedSlots.set(slot, { consumedKind: kind, expiresAt: now + 1100 });
     for (const [boxId, ob] of this.optimisticBoxes.entries()) {
       if (ob.slot === slot) this.optimisticBoxes.delete(boxId);
     }
@@ -1469,435 +1450,7 @@ export class GameEngine {
     }
   }
 
-  private stepLocalCarPredOnce(
-    moveX: number,
-    moveZ: number,
-    useItem: boolean,
-    useItem2: boolean,
-    finished: boolean,
-  ): void {
-    if (!this.localCarPred) return;
-    this.syncPrevToCurrPred();
-    this.predSimStep += 1;
-    const stepInp: PlayerInput = {
-      ...this.input,
-      seq: this.predSimStep,
-      moveX,
-      moveZ,
-      useItem,
-      useItem2,
-    };
-    this.localCarPred.turboTimer = Math.max(0, this.localCarPred.turboTimer - CAR_FIXED_DT);
-    this.localCarPred.slowTimer = Math.max(0, this.localCarPred.slowTimer - CAR_FIXED_DT);
-    this.localCarPred.oilSpinTimer = Math.max(0, (this.localCarPred.oilSpinTimer ?? 0) - CAR_FIXED_DT);
-    for (const opp of this.predOpponents.values()) {
-      advanceRemoteCarProxy(opp, CAR_FIXED_DT);
-    }
-    const preX = this.localCarPred.pos.x;
-    const preY = this.localCarPred.pos.y;
-    const preZ = this.localCarPred.pos.z;
-    const stepRes = stepCarPhysicsKinematics(this.localCarPred, stepInp, CAR_FIXED_DT, finished);
-    if (!finished && stepRes.wallImpactSpeed > 1.8) {
-      const nowMs = performance.now();
-      const lastWallFx = this.localColFxCooldown.get('__wall__') ?? 0;
-      if (nowMs - lastWallFx > 260) {
-        this.localColFxCooldown.set('__wall__', nowMs);
-        const cPos = stepRes.wallContactPos || this.localCarPred.pos;
-        soundEngine.playCarCollision();
-        this.spawnExplosion(cPos, 'collision');
-        this.spawnBurst(cPos, '#FACC15', 10);
-        this.spawnBurst(cPos, '#FFFFFF', 6);
-        const localRig = this.carRigs.get(this.localPlayerId);
-        if (localRig) localRig.rig.suspDip = -0.09;
-        this.carCamHitShake = Math.max(
-          this.carCamHitShake,
-          Math.min(0.85, stepRes.wallImpactSpeed * 0.08),
-        );
-      }
-    }
-    if (!finished && this.latestServerSnap?.carChaos) {
-      const serverPl = this.latestServerSnap.players.find((p) => p.playerId === this.localPlayerId);
-      if (!serverPl || (serverPl.carDestroyedTimer ?? 0) <= 0) {
-        const held = this.getEffectiveHeldItems(serverPl);
-        if (!held.item1 || !held.item2) {
-          for (const box of this.latestServerSnap.carChaos.itemBoxes) {
-            if (!box.active || this.optimisticBoxes.has(box.id)) continue;
-            let hitBox = false;
-            for (let k = 1; k <= 3; k++) {
-              const f = k / 3;
-              const sx = preX + (this.localCarPred.pos.x - preX) * f;
-              const sy = preY + (this.localCarPred.pos.y - preY) * f;
-              const sz = preZ + (this.localCarPred.pos.z - preZ) * f;
-              const dx = sx - box.pos.x;
-              const dz = sz - box.pos.z;
-              if (dx * dx + dz * dz <= 2.65 * 2.65 && Math.abs(sy - box.pos.y) < 2.8) {
-                hitBox = true;
-                break;
-              }
-            }
-            if (hitBox) {
-              const slot: 1 | 2 = !held.item1 ? 1 : 2;
-              this.optimisticBoxes.set(box.id, {
-                slot,
-                kind: box.kind,
-                expiresAt: performance.now() + 550,
-              });
-              this.lastOptBoxTime = performance.now();
-              soundEngine.playCarBox();
-              this.spawnBurst(box.pos, '#FACC15', 10);
-              break;
-            }
-          }
-        }
-      }
-    }
-    if (!finished) {
-      const nowMs = performance.now();
-      for (const [oppId, opp] of this.predOpponents.entries()) {
-        const preX = opp.pos.x;
-        const preZ = opp.pos.z;
-        const preYawVel = opp.yawVel;
-        const col = resolveCarBodyPair(this.localCarPred, opp);
-        if (col.collided) {
-          const pushX = opp.pos.x - preX;
-          const pushZ = opp.pos.z - preZ;
-          const dYaw = Math.max(-0.18, Math.min(0.18, (opp.yawVel - preYawVel) * 0.08));
-          const prevBump = this.remoteColBump.get(oppId);
-          if (prevBump) {
-            prevBump.dx = Math.max(-2.0, Math.min(2.0, prevBump.dx + pushX));
-            prevBump.dz = Math.max(-2.0, Math.min(2.0, prevBump.dz + pushZ));
-            prevBump.dyaw = Math.max(-0.35, Math.min(0.35, prevBump.dyaw + dYaw));
-            prevBump.timer = 0.24;
-          } else {
-            this.remoteColBump.set(oppId, {
-              dx: Math.max(-2.0, Math.min(2.0, pushX)),
-              dz: Math.max(-2.0, Math.min(2.0, pushZ)),
-              dyaw: dYaw,
-              timer: 0.24,
-            });
-          }
-          if (col.impactMag > 2.2) {
-            const lastFx = this.localColFxCooldown.get(oppId) ?? 0;
-            if (nowMs - lastFx > 300) {
-              this.localColFxCooldown.set(oppId, nowMs);
-              soundEngine.playCarCollision();
-              this.spawnExplosion(col.contactPos, 'collision');
-              this.spawnBurst(col.contactPos, '#FACC15', 10);
-              this.spawnBurst(col.contactPos, '#FFFFFF', 6);
-            }
-          }
-        }
-      }
-    }
-    this.localCarInputHistory.push({
-      simStep: this.predSimStep,
-      dt: CAR_FIXED_DT,
-      input: stepInp,
-      finished,
-    });
-    if (this.localCarInputHistory.length > 120) {
-      this.localCarInputHistory.shift();
-    }
-  }
 
-  private reconcileLocalCarPrediction(snap: MatchSnapshot): void {
-    const serverP = snap.players.find((p) => p.playerId === this.localPlayerId);
-    if (!serverP) return;
-
-    if (snap.status !== 'playing' || (serverP.carDestroyedTimer ?? 0) > 0 || Boolean(serverP.carEliminated)) {
-      this.localCarPred = null;
-      this.localCarPredPrev = null;
-      this.localCarInputHistory = [];
-      this.predOpponents.clear();
-      this.remoteColBump.clear();
-      this.predAcc = 0;
-      this.predSimStep = 0;
-      this.predTimeScale = 1.0;
-      this.pendingUseItemEdge = false;
-      this.pendingUseItem2Edge = false;
-      this.pendingNetUseItem = false;
-      this.pendingNetUseItem2 = false;
-      this.optimisticBoxes.clear();
-      this.optimisticConsumedSlots.clear();
-      this.optimisticMissiles = [];
-      this.optimisticShockwaves = [];
-      this.predErrX = 0;
-      this.predErrY = 0;
-      this.predErrZ = 0;
-      this.predErrYaw = 0;
-      return;
-    }
-
-    const serverSimStep = snap.carChaos?.simStep ?? 0;
-    const queueDepth = snap.carChaos?.inputQueueDepth?.[this.localPlayerId];
-    if (this.localCarInputHistory.length > 0 && serverSimStep > 0) {
-      this.localCarInputHistory = this.localCarInputHistory.filter((h) => h.simStep > serverSimStep);
-    }
-
-    const cachedCfg =
-      this.carRigs.get(serverP.playerId)?.normalizedCfg ||
-      this.localCarPred?.carConfig ||
-      this.cachedCarCosmetics.get(serverP.playerId)?.carConfig ||
-      normalizeCarConfig(serverP.carConfig || DEFAULT_CAR_CONFIG);
-
-    const buildExpectedFromServer = (): CarKinematicsState => {
-      const initProj = projectToCircuit(
-        serverP.pos.x,
-        serverP.pos.z,
-        Boolean(serverP.carOnShortcut),
-        serverP.carSampleHint ?? this.localCarPred?.sampleHint ?? CIRCUIT_FINISH_SAMPLE_IDX,
-      );
-      return {
-        carConfig: cachedCfg,
-        pos: { x: serverP.pos.x, y: serverP.pos.y, z: serverP.pos.z },
-        vx: serverP.vel.x,
-        vz: serverP.vel.z,
-        velY: serverP.vel.y,
-        yaw: serverP.yaw,
-        yawVel: serverP.carYawVel ?? 0,
-        speed: serverP.carSpeed ?? Math.hypot(serverP.vel.x, serverP.vel.z),
-        gear: serverP.carGear ?? 1,
-        gearShiftTimer: serverP.carGearShiftTimer ?? 0,
-        steerAngle: serverP.carSteer ?? 0,
-        grounded: serverP.grounded,
-        onShortcut: serverP.carOnShortcut ?? initProj.onShortcut,
-        onMud: Boolean(serverP.onMud),
-        sampleHint: serverP.carSampleHint ?? initProj.sample.idx,
-        pitch: serverP.carPitch ?? 0,
-        roll: serverP.carRoll ?? 0,
-        suspPos: serverP.carSuspOffset ?? 0,
-        suspVel: serverP.carSuspVel ?? 0,
-        slipRatio: serverP.carSlipRatio ?? 0,
-        drifting: Boolean(serverP.carDrifting),
-        driftCharge: 0,
-        turboTimer: serverP.carTurboTimer ?? 0,
-        slowTimer: serverP.carSlowTimer ?? 0,
-        oilSpinTimer: serverP.carOilSpinTimer ?? 0,
-        oilSpinDir: serverP.carOilSpinDir ?? 1,
-      };
-    };
-
-    if (!this.localCarPred) {
-      this.localCarPred = buildExpectedFromServer();
-      this.predSimStep = serverSimStep;
-      this.predAcc = 0;
-      this.predTimeScale = 1.0;
-      this.localCarInputHistory = [];
-      this.predOpponents = this.buildActiveRemoteProxies(snap);
-      const leadSteps = this.getDesiredLeadSteps();
-      const mx = Math.round(Math.max(-1, Math.min(1, this.input.moveX || 0)) * 1000) / 1000;
-      const mz = Math.round(Math.max(-1, Math.min(1, this.input.moveZ || 0)) * 1000) / 1000;
-      for (let i = 0; i < leadSteps; i++) {
-        this.stepLocalCarPredOnce(mx, mz, false, false, Boolean(serverP.finished));
-      }
-      this.syncPrevToCurrPred();
-      this.predErrX = 0;
-      this.predErrY = 0;
-      this.predErrZ = 0;
-      this.predErrYaw = 0;
-      if (this.onSendInput && this.localCarInputHistory.length > 0) {
-        const steps: PlayerInputStep[] = this.localCarInputHistory.map((h) => ({
-          seq: h.simStep,
-          moveX: h.input.moveX,
-          moveZ: h.input.moveZ,
-        }));
-        this.onSendInput({ ...this.input, moveX: mx, moveZ: mz, seq: this.predSimStep, steps });
-      }
-      return;
-    }
-
-    const pred = this.localCarPred;
-    pred.carConfig = cachedCfg;
-
-    const leadSteps = this.getDesiredLeadSteps();
-    const stepsAhead = this.predSimStep - serverSimStep;
-
-    // Proportional clock pacer keeps server input queue cleanly buffered without starving or drifting
-    if (queueDepth !== undefined) {
-      const targetQueue = Math.max(2, leadSteps - 1.5);
-      if (stepsAhead > leadSteps + 4) {
-        this.predTimeScale = 0.96;
-      } else if (queueDepth === 0 || stepsAhead < leadSteps - 1) {
-        this.predTimeScale = 1.03;
-      } else {
-        const errQ = targetQueue - queueDepth;
-        const adj = Math.max(-0.025, Math.min(0.025, errQ * 0.012));
-        this.predTimeScale = Math.abs(adj) < 0.005 ? 1.0 : 1.0 + adj;
-      }
-    }
-
-    // Re-anchor cleanly if client paused/backgrounded and fell behind or jumped absurdly far
-    if (stepsAhead < 0 || stepsAhead > 28) {
-      this.localCarPred = buildExpectedFromServer();
-      this.predSimStep = serverSimStep;
-      this.predAcc = 0;
-      this.localCarInputHistory = [];
-      this.predOpponents = this.buildActiveRemoteProxies(snap);
-      const mx = Math.round(Math.max(-1, Math.min(1, this.input.moveX || 0)) * 1000) / 1000;
-      const mz = Math.round(Math.max(-1, Math.min(1, this.input.moveZ || 0)) * 1000) / 1000;
-      for (let i = 0; i < leadSteps; i++) {
-        this.stepLocalCarPredOnce(mx, mz, false, false, Boolean(serverP.finished));
-      }
-      this.syncPrevToCurrPred();
-      this.predErrX = 0;
-      this.predErrY = 0;
-      this.predErrZ = 0;
-      this.predErrYaw = 0;
-      return;
-    }
-
-    let hasRespawn = false;
-    let hasImpact = (serverP.carHitTimer ?? 0) > 0.35;
-    for (const ev of snap.events) {
-      if (ev.playerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
-        if (ev.type === 'car_respawn') {
-          hasRespawn = true;
-          break;
-        }
-        if (
-          ev.type === 'car_collision' ||
-          ev.type === 'car_wall_hit' ||
-          ev.type === 'car_hit' ||
-          ev.type === 'car_bomb_explode' ||
-          ev.type === 'car_lightning_hit' ||
-          ev.type === 'car_shockwave' ||
-          ev.type === 'car_oil_slip' ||
-          ev.type === 'car_mud_hit'
-        ) {
-          hasImpact = true;
-        }
-      }
-    }
-
-    // Replay exact 1:1 unacknowledged steps (serverSimStep + 1 .. predSimStep) on top of server state
-    const replayOpponents = this.buildActiveRemoteProxies(snap);
-    const expected = buildExpectedFromServer();
-    for (let i = 0; i < this.localCarInputHistory.length; i++) {
-      const h = this.localCarInputHistory[i];
-      for (const opp of replayOpponents.values()) {
-        advanceRemoteCarProxy(opp, h.dt);
-      }
-      expected.turboTimer = Math.max(0, expected.turboTimer - h.dt);
-      expected.slowTimer = Math.max(0, expected.slowTimer - h.dt);
-      expected.oilSpinTimer = Math.max(0, (expected.oilSpinTimer ?? 0) - h.dt);
-      stepCarPhysicsKinematics(expected, h.input, h.dt, h.finished);
-      if (!h.finished) {
-        for (const opp of replayOpponents.values()) {
-          resolveCarBodyPair(expected, opp);
-        }
-      }
-    }
-    this.predOpponents = replayOpponents;
-
-    // Sync discrete server-owned timers against post-replay expected state (never clobber fresh boost-pad hits)
-    if (
-      expected.turboTimer > pred.turboTimer + 0.12 ||
-      Math.abs(expected.turboTimer - pred.turboTimer) > 0.25
-    ) {
-      pred.turboTimer = expected.turboTimer;
-    }
-    if (
-      expected.slowTimer > pred.slowTimer + 0.12 ||
-      Math.abs(expected.slowTimer - pred.slowTimer) > 0.25
-    ) {
-      pred.slowTimer = expected.slowTimer;
-    }
-    if ((expected.oilSpinTimer ?? 0) > (pred.oilSpinTimer ?? 0) + 0.1) {
-      pred.oilSpinTimer = expected.oilSpinTimer;
-      pred.oilSpinDir = expected.oilSpinDir;
-    }
-
-    const dx = expected.pos.x - pred.pos.x;
-    const dy = expected.pos.y - pred.pos.y;
-    const dz = expected.pos.z - pred.pos.z;
-    const errDist = Math.hypot(dx, dz);
-    const velDiff = Math.hypot(expected.vx - pred.vx, expected.vz - pred.vz);
-    const dyaw = wrapAngleRad(expected.yaw - pred.yaw);
-
-    if (hasRespawn || errDist > 8.5 || Boolean(serverP.finished)) {
-      pred.pos.x = expected.pos.x;
-      pred.pos.y = expected.pos.y;
-      pred.pos.z = expected.pos.z;
-      pred.vx = expected.vx;
-      pred.vz = expected.vz;
-      pred.velY = expected.velY;
-      pred.yaw = expected.yaw;
-      pred.yawVel = expected.yawVel;
-      pred.speed = expected.speed;
-      pred.gear = expected.gear;
-      pred.gearShiftTimer = expected.gearShiftTimer;
-      pred.steerAngle = expected.steerAngle;
-      pred.grounded = expected.grounded;
-      pred.onShortcut = expected.onShortcut;
-      pred.onMud = expected.onMud;
-      pred.sampleHint = expected.sampleHint;
-      pred.pitch = expected.pitch;
-      pred.roll = expected.roll;
-      pred.suspPos = expected.suspPos;
-      pred.suspVel = expected.suspVel;
-      pred.slipRatio = expected.slipRatio;
-      pred.drifting = expected.drifting;
-      this.syncPrevToCurrPred();
-      this.predErrX = 0;
-      this.predErrY = 0;
-      this.predErrZ = 0;
-      this.predErrYaw = 0;
-      return;
-    }
-
-    const errProj = projectToCircuit(
-      expected.pos.x,
-      expected.pos.z,
-      expected.onShortcut,
-      expected.sampleHint,
-    );
-    const errFwd = Math.abs(dx * errProj.sample.dir.x + dz * errProj.sample.dir.z);
-    const errLat = Math.abs(dx * errProj.sample.right.x + dz * errProj.sample.right.z);
-
-    // 1:1 simStep prediction matches server deterministically within <0.01m; catch velocity divergence too
-    if (!hasImpact && errLat <= 0.20 && errFwd <= 0.32 && Math.abs(dyaw) <= 0.05 && velDiff <= 1.1) {
-      return;
-    }
-
-    const prevPose = this.getInterpolatedLocalCarPose(true)!;
-    const blend =
-      hasImpact || velDiff > 2.2
-        ? 0.78
-        : Math.min(0.45, Math.max(0.18, Math.max(errDist, velDiff * 0.12) * 0.16));
-
-    const deltaX = dx * blend;
-    const deltaY = dy * blend;
-    const deltaZ = dz * blend;
-    const deltaYaw = dyaw * blend;
-
-    pred.pos.x += deltaX;
-    pred.pos.y += deltaY;
-    pred.pos.z += deltaZ;
-    pred.vx += (expected.vx - pred.vx) * blend;
-    pred.vz += (expected.vz - pred.vz) * blend;
-    pred.velY += (expected.velY - pred.velY) * blend;
-    pred.yaw = wrapAngleRad(pred.yaw + deltaYaw);
-    pred.yawVel += (expected.yawVel - pred.yawVel) * blend;
-    pred.steerAngle += (expected.steerAngle - pred.steerAngle) * blend;
-    pred.speed = pred.vx * Math.sin(pred.yaw) + pred.vz * Math.cos(pred.yaw);
-    pred.grounded = expected.grounded;
-    pred.onShortcut = expected.onShortcut;
-    pred.onMud = expected.onMud;
-    pred.sampleHint = expected.sampleHint;
-
-    if (this.localCarPredPrev) {
-      this.localCarPredPrev.pos.x += deltaX;
-      this.localCarPredPrev.pos.y += deltaY;
-      this.localCarPredPrev.pos.z += deltaZ;
-      this.localCarPredPrev.yaw = wrapAngleRad(this.localCarPredPrev.yaw + deltaYaw);
-    }
-
-    const newBasePose = this.getInterpolatedLocalCarPose(false)!;
-    this.predErrX = prevPose.x - newBasePose.x;
-    this.predErrY = prevPose.y - newBasePose.y;
-    this.predErrZ = prevPose.z - newBasePose.z;
-    this.predErrYaw = wrapAngleRad(prevPose.yaw - newBasePose.yaw);
-  }
 
   private initParticlePool(): void {
     if (this.particlePool.length > 0) return;
@@ -2738,34 +2291,23 @@ export class GameEngine {
     this.latestServerSnap = null;
     this.lastServerSnapTime = 0;
     this.lastServerTick = 0;
-    this.lastSnapServerMs = 0;
-    this.serverClockOffsetMs = null;
-    this.snapClockSamples = 0;
-    this.snapJitterMs = 10;
-    this.localCarPred = null;
-    this.localCarPredPrev = null;
-    this.localCarInputHistory = [];
-    this.predAcc = 0;
-    this.predSimStep = 0;
-    this.predTimeScale = 1.0;
+    this.netInterp.reset();
+    this.predictor = new CarPredictor();
+    this.latestNetFrame = null;
+    this.lastNetFrameMs = 0;
+    this.slotToPlayerId.clear();
+    this.playerIdToSlot.clear();
+    this.stepsSinceSend = 0;
+    this.lastHeartbeatMs = 0;
     this.pendingUseItemEdge = false;
     this.pendingUseItem2Edge = false;
-    this.smoothedRttSec = 0.045;
-    this.predErrX = 0;
-    this.predErrY = 0;
-    this.predErrZ = 0;
-    this.predErrYaw = 0;
+    this.inputSeqCounter = 0;
     this.prevSentUseItem = false;
     this.prevSentUseItem2 = false;
     this.pendingNetUseItem = false;
     this.pendingNetUseItem2 = false;
     this.prevSentMoveX = 0;
     this.prevSentMoveZ = 0;
-    this.snapBuffer = [];
-    this.interpDelayMs = 96;
-    this.remoteVisErr.clear();
-    this.predOpponents.clear();
-    this.remoteColBump.clear();
     this.localColFxCooldown.clear();
     this.cachedItemBoxes = [];
     this.cachedStandings = [];
@@ -2811,9 +2353,9 @@ export class GameEngine {
     if (ev.playerId) {
       if (ev.playerId === this.localPlayerId && !this.carChaosSim && this.localCarPred) {
         return {
-          x: this.localCarPred.pos.x + this.predErrX,
-          y: this.localCarPred.pos.y + this.predErrY,
-          z: this.localCarPred.pos.z + this.predErrZ,
+          x: this.localCarPred.pos.x + this.predictor.errX,
+          y: this.localCarPred.pos.y + this.predictor.errY,
+          z: this.localCarPred.pos.z + this.predictor.errZ,
         };
       }
       const rigEntry = this.carRigs.get(ev.playerId);
@@ -3029,11 +2571,18 @@ export class GameEngine {
           performance.now() - (this.localColFxCooldown.get(partnerId!) ?? 0) < 420;
         if (involvesLocal && !recentLocalFx) {
           soundEngine.playCarCollision();
+          this.carCamHitShake = Math.max(this.carCamHitShake, 0.52);
         }
         if (ev.pos && !recentLocalFx) {
           this.spawnExplosion(ev.pos, 'collision');
           this.spawnBurst(ev.pos, '#FACC15', 10);
           this.spawnBurst(ev.pos, '#FFFFFF', 6);
+        }
+        if (!recentLocalFx) {
+          const rigA = ev.playerId ? this.carRigs.get(ev.playerId) : undefined;
+          const rigB = ev.targetId ? this.carRigs.get(ev.targetId) : undefined;
+          if (rigA) rigA.rig.suspDip = -0.08;
+          if (rigB) rigB.rig.suspDip = -0.08;
         }
       } else if (ev.type === 'car_lap') {
         if (ev.playerId === this.localPlayerId) soundEngine.playCarLap();
@@ -3187,104 +2736,201 @@ export class GameEngine {
         this.prevSentUseItem = Boolean(this.input.useItem);
         const useItem2Edge = Boolean(this.input.useItem2) && !this.prevSentUseItem2;
         this.prevSentUseItem2 = Boolean(this.input.useItem2);
+        const localPlayerForUse =
+          snap.carChaos && snap.status === 'playing'
+            ? snap.players.find((p) => p.playerId === this.localPlayerId)
+            : undefined;
+        const effectiveHeldForUse =
+          snap.carChaos && snap.status === 'playing'
+            ? this.getEffectiveHeldItems(localPlayerForUse)
+            : null;
         if (useItemEdge) {
-          this.pendingUseItemEdge = true;
-          this.pendingNetUseItem = true;
-          if (snap.carChaos && snap.status === 'playing') {
-            this.triggerOptimisticItemUse(1, snap);
+          if (!effectiveHeldForUse || effectiveHeldForUse.item1) {
+            this.pendingUseItemEdge = true;
+            this.pendingNetUseItem = true;
+            if (snap.carChaos && snap.status === 'playing') {
+              this.triggerOptimisticItemUse(1, snap);
+            }
           }
         }
         if (useItem2Edge) {
-          this.pendingUseItem2Edge = true;
-          this.pendingNetUseItem2 = true;
-          if (snap.carChaos && snap.status === 'playing') {
-            this.triggerOptimisticItemUse(2, snap);
-          }
-        }
-        this.inputSendAcc += dt;
-
-        const mx = Math.round(Math.max(-1, Math.min(1, this.input.moveX || 0)) * 1000) / 1000;
-        const mz = Math.round(Math.max(-1, Math.min(1, this.input.moveZ || 0)) * 1000) / 1000;
-        const driveChanged =
-          Math.abs(mx - this.prevSentMoveX) > 0.25 ||
-          Math.abs(mz - this.prevSentMoveZ) > 0.25 ||
-          (mx === 0 && this.prevSentMoveX !== 0) ||
-          (mz === 0 && this.prevSentMoveZ !== 0);
-
-        // Deterministic fixed-timestep (60Hz) client-side CarChaos prediction with simStep & seq tracking
-        if (snap.carChaos && snap.status === 'playing' && this.localCarPred) {
-          const localP = snap.players.find((p) => p.playerId === this.localPlayerId);
-          if (localP && (localP.carDestroyedTimer ?? 0) <= 0) {
-            this.predAcc = Math.min(CAR_FIXED_DT * 4, this.predAcc + dt * this.predTimeScale);
-            while (this.predAcc >= CAR_FIXED_DT) {
-              const stepUseItem = this.pendingUseItemEdge;
-              const stepUseItem2 = this.pendingUseItem2Edge;
-              this.pendingUseItemEdge = false;
-              this.pendingUseItem2Edge = false;
-              this.stepLocalCarPredOnce(
-                mx,
-                mz,
-                stepUseItem,
-                stepUseItem2,
-                Boolean(localP.finished),
-              );
-              this.predAcc -= CAR_FIXED_DT;
+          if (!effectiveHeldForUse || effectiveHeldForUse.item2) {
+            this.pendingUseItem2Edge = true;
+            this.pendingNetUseItem2 = true;
+            if (snap.carChaos && snap.status === 'playing') {
+              this.triggerOptimisticItemUse(2, snap);
             }
-            const errBlend = Math.exp(-10 * dt);
-            this.predErrX *= errBlend;
-            this.predErrY *= errBlend;
-            this.predErrZ *= errBlend;
-            this.predErrYaw *= errBlend;
           }
         }
+        const mx = quantizeAxis(this.input.moveX || 0);
+        const mz = quantizeAxis(this.input.moveZ || 0);
 
-        const SEND_INTERVAL = 0.020;
-        const shouldSendNow = Boolean(
-          this.onSendInput &&
-            (this.inputSendAcc >= SEND_INTERVAL ||
-              useItemEdge ||
-              useItem2Edge ||
-              (driveChanged && this.inputSendAcc >= 0.008)),
-        );
+        // Remote entities: advance the playout clock on the simulation timeline
+        this.netInterp.advance(dt, now);
 
-        if (shouldSendNow && this.onSendInput) {
-          this.inputSendAcc = this.inputSendAcc >= SEND_INTERVAL
-            ? Math.min(SEND_INTERVAL * 0.5, this.inputSendAcc - SEND_INTERVAL)
-            : 0;
-          this.prevSentMoveX = mx;
-          this.prevSentMoveZ = mz;
-          const sendUse1 = Boolean(this.input.useItem || this.pendingNetUseItem);
-          const sendUse2 = Boolean(this.input.useItem2 || this.pendingNetUseItem2);
-          this.pendingNetUseItem = false;
-          this.pendingNetUseItem2 = false;
-          if (!snap.carChaos || snap.status !== 'playing') {
-            this.predSimStep += 1;
+        if (snap.carChaos && snap.status === 'playing') {
+          setCircuitTrack(snap.carChaos.trackId ?? 'classic');
+          const localP = snap.players.find((p) => p.playerId === this.localPlayerId);
+          if (this.predictor.active && localP) {
+            const prePos = {
+              x: this.predictor.state!.pos.x,
+              y: this.predictor.state!.pos.y,
+              z: this.predictor.state!.pos.z,
+            };
+            // Fixed-step (60 Hz) client-side prediction: the car responds instantly to input
+            const n = this.predictor.advance(
+              dt,
+              mx,
+              mz,
+              () => {
+                const v = this.pendingUseItemEdge || this.pendingNetUseItem;
+                this.pendingUseItemEdge = false;
+                this.pendingNetUseItem = false;
+                return v;
+              },
+              () => {
+                const v = this.pendingUseItem2Edge || this.pendingNetUseItem2;
+                this.pendingUseItem2Edge = false;
+                this.pendingNetUseItem2 = false;
+                return v;
+              },
+              Boolean(localP.finished),
+              now,
+            );
+            if (n > 0) {
+              // Optimistic local item-box pickup feedback + predicted collision/jump/land FX
+              if (!localP.finished && (localP.carDestroyedTimer ?? 0) <= 0 && this.predictor.state && now - this.lastOptBoxTime > 220) {
+                const held = this.getEffectiveHeldItems(localP);
+                if (!held.item1 || !held.item2) {
+                  const curPos = this.predictor.state.pos;
+                  for (const box of snap.carChaos.itemBoxes) {
+                    if (!box.active || this.optimisticBoxes.has(box.id)) continue;
+                    let hitBox = false;
+                    for (let k = 1; k <= 3; k++) {
+                      const f = k / 3;
+                      const sx = prePos.x + (curPos.x - prePos.x) * f;
+                      const sy = prePos.y + (curPos.y - prePos.y) * f;
+                      const sz = prePos.z + (curPos.z - prePos.z) * f;
+                      const dx = sx - box.pos.x;
+                      const dz = sz - box.pos.z;
+                      if (dx * dx + dz * dz <= 2.20 * 2.20 && Math.abs(sy - box.pos.y) < 2.6) {
+                        hitBox = true;
+                        break;
+                      }
+                    }
+                    if (hitBox) {
+                      const slot: 1 | 2 = !held.item1 ? 1 : 2;
+                      this.optimisticBoxes.set(box.id, {
+                        slot,
+                        kind: box.kind,
+                        expiresAt: now + 1200,
+                      });
+                      this.lastOptBoxTime = now;
+                      soundEngine.playCarBox();
+                      this.spawnBurst(box.pos, '#FACC15', 10);
+                      break;
+                    }
+                  }
+                }
+              }
+              const impacts = this.predictor.drainLocalImpacts();
+              for (const imp of impacts) {
+                if (imp.kind === 'wall') {
+                  const lastWallFx = this.localColFxCooldown.get('__wall__') ?? 0;
+                  if (now - lastWallFx > 260) {
+                    this.localColFxCooldown.set('__wall__', now);
+                    soundEngine.playCarCollision();
+                    this.spawnExplosion(imp.pos, 'collision');
+                    this.spawnBurst(imp.pos, '#FACC15', 10);
+                    this.spawnBurst(imp.pos, '#FFFFFF', 6);
+                    const localRig = this.carRigs.get(this.localPlayerId);
+                    if (localRig) localRig.rig.suspDip = -0.09;
+                    this.carCamHitShake = Math.max(
+                      this.carCamHitShake,
+                      Math.min(0.85, imp.intensity * 0.08),
+                    );
+                  }
+                } else if (imp.kind === 'car') {
+                  const partnerId =
+                    imp.slot !== undefined
+                      ? this.slotToPlayerId.get(imp.slot) ?? `slot_${imp.slot}`
+                      : '__car__';
+                  const lastFx = this.localColFxCooldown.get(partnerId) ?? 0;
+                  if (now - lastFx > 300) {
+                    this.localColFxCooldown.set(partnerId, now);
+                    soundEngine.playCarCollision();
+                    this.spawnExplosion(imp.pos, 'collision');
+                    this.spawnBurst(imp.pos, '#FACC15', 10);
+                    this.spawnBurst(imp.pos, '#FFFFFF', 6);
+                    const localRig = this.carRigs.get(this.localPlayerId);
+                    if (localRig) localRig.rig.suspDip = -0.085;
+                    const partnerRig = this.carRigs.get(partnerId);
+                    if (partnerRig) partnerRig.rig.suspDip = -0.085;
+                    this.carCamHitShake = Math.max(
+                      this.carCamHitShake,
+                      Math.min(0.85, imp.intensity * 0.085),
+                    );
+                    if (imp.intensity > 3.8) {
+                      this.localHitPulseUntil = performance.now() + 260;
+                    }
+                  }
+                } else if (imp.kind === 'jump') {
+                  soundEngine.playCarJump();
+                  this.spawnBurst(imp.pos, '#38BDF8', 8);
+                } else if (imp.kind === 'land') {
+                  soundEngine.playCarLand();
+                  this.spawnBurst(imp.pos, '#CBD5E1', 6);
+                } else if (imp.kind === 'turbo') {
+                  soundEngine.playCarTurbo();
+                  this.spawnBurst(imp.pos, '#38BDF8', 10);
+                }
+              }
+            }
+            this.stepsSinceSend += n;
+            this.sendPredictedInputs(now, useItemEdge || useItem2Edge);
+          } else if (this.onSendInput && now - this.lastHeartbeatMs > 100) {
+            // Nothing to simulate (wreck / waiting for first frame): keep the server input watchdog fed
+            this.lastHeartbeatMs = now;
+            this.onSendInput({
+              ...this.input,
+              moveX: 0,
+              moveZ: 0,
+              steps: [],
+              netInterpMs: this.netInterp.delayMs,
+            });
+          }
+        } else if (this.onSendInput) {
+          this.inputSendAcc += dt;
+          const sendInterval = snap.carChaos ? 0.05 : 0.020;
+          const driveChanged =
+            !snap.carChaos &&
+            (Math.abs(mx - this.prevSentMoveX) > 0.25 ||
+              Math.abs(mz - this.prevSentMoveZ) > 0.25 ||
+              (mx === 0 && this.prevSentMoveX !== 0) ||
+              (mz === 0 && this.prevSentMoveZ !== 0));
+          if (
+            this.inputSendAcc >= sendInterval ||
+            useItemEdge ||
+            useItem2Edge ||
+            (driveChanged && this.inputSendAcc >= 0.008)
+          ) {
+            this.inputSendAcc = 0;
+            this.prevSentMoveX = mx;
+            this.prevSentMoveZ = mz;
+            this.inputSeqCounter += 1;
+            const sendUse1 = Boolean(this.input.useItem || this.pendingNetUseItem);
+            const sendUse2 = Boolean(this.input.useItem2 || this.pendingNetUseItem2);
             this.pendingUseItemEdge = false;
             this.pendingUseItem2Edge = false;
+            this.pendingNetUseItem = false;
+            this.pendingNetUseItem2 = false;
             this.onSendInput({
               ...this.input,
               moveX: mx,
               moveZ: mz,
               useItem: sendUse1,
               useItem2: sendUse2,
-              seq: this.predSimStep,
-            });
-          } else {
-            const steps: PlayerInputStep[] = this.localCarInputHistory.slice(-24).map((h) => ({
-              seq: h.simStep,
-              moveX: h.input.moveX,
-              moveZ: h.input.moveZ,
-              ...(h.input.useItem ? { useItem: true } : {}),
-              ...(h.input.useItem2 ? { useItem2: true } : {}),
-            }));
-            this.onSendInput({
-              ...this.input,
-              moveX: mx,
-              moveZ: mz,
-              useItem: sendUse1,
-              useItem2: sendUse2,
-              seq: this.predSimStep,
-              ...(steps.length > 0 ? { steps } : {}),
+              seq: this.inputSeqCounter,
             });
           }
         }
@@ -3360,79 +3006,12 @@ export class GameEngine {
       snap.players.find((p) => p.playerId === this.localPlayerId) || snap.players[0];
 
     if (isCarChaos) {
-      let interpS0: MatchSnapshot | null = null;
-      let interpS1: MatchSnapshot | null = null;
-      let interpFrac = 0;
-      let interpSegSec = 0.025;
-      let remoteExtrapSec = 0;
-      let renderServerMs = this.lastSnapServerMs;
-      if (!this.carChaosSim && snap.status === 'playing' && this.snapBuffer.length >= 1) {
-        const buf = this.snapBuffer;
-        const estServerNow =
-          this.serverClockOffsetMs !== null
-            ? performance.now() + this.serverClockOffsetMs
-            : this.lastSnapServerMs;
-        renderServerMs = estServerNow - this.interpDelayMs;
-        const newest = buf[buf.length - 1];
-        if (renderServerMs <= newest.serverMs && buf.length >= 2) {
-          let idx1 = buf.length - 1;
-          for (let bi = 1; bi < buf.length; bi++) {
-            if (buf[bi].serverMs >= renderServerMs) {
-              idx1 = bi;
-              break;
-            }
-          }
-          const a = buf[Math.max(0, idx1 - 1)];
-          const b = buf[idx1];
-          if (a && b && b.serverMs > a.serverMs) {
-            interpS0 = a.snap;
-            interpS1 = b.snap;
-            interpSegSec = Math.max(0.008, (b.serverMs - a.serverMs) / 1000);
-            interpFrac = Math.min(1.0, Math.max(0, (renderServerMs - a.serverMs) / (b.serverMs - a.serverMs)));
-          }
-        } else if (renderServerMs > newest.serverMs) {
-          // Buffer depleted by packet loss/jitter: smoothly transition into dead-reckoning instead of freezing!
-          remoteExtrapSec = Math.min(0.38, Math.max(0, (renderServerMs - newest.serverMs) / 1000));
-        }
-      }
-      const localPredAlpha = this.localCarPredPrev
-        ? Math.max(0, Math.min(1, this.predAcc / CAR_FIXED_DT))
-        : 1;
-      const localPredServerMs =
-        !this.carChaosSim && this.localCarPred && this.predSimStep > 0
-          ? (this.predSimStep - 1 + localPredAlpha) * (1000 / 60)
-          : renderServerMs;
+      const netActive =
+        !this.carChaosSim && snap.status === 'playing' && this.netInterp.framesReceived > 0;
 
       let renderCarChaos = snap.carChaos;
-      let baseProjServerMs = this.lastSnapServerMs;
-      if (renderCarChaos && interpS0?.carChaos && interpS1?.carChaos) {
-        baseProjServerMs = renderServerMs;
-        if (renderCarChaos.projectiles.length > 0) {
-          const prevProjs = interpS0.carChaos.projectiles;
-          const nextProjs = interpS1.carChaos.projectiles;
-          if (nextProjs.length > 0) {
-            const prevMap = new Map(prevProjs.map((pr) => [pr.id, pr]));
-            const interpProjs = nextProjs.map((pr1) => {
-              const pr0 = prevMap.get(pr1.id);
-              if (!pr0) return pr1;
-              const dy = wrapAngleRad(pr1.yaw - pr0.yaw);
-              return {
-                ...pr1,
-                pos: {
-                  x: pr0.pos.x + (pr1.pos.x - pr0.pos.x) * interpFrac,
-                  y: pr0.pos.y + (pr1.pos.y - pr0.pos.y) * interpFrac,
-                  z: pr0.pos.z + (pr1.pos.z - pr0.pos.z) * interpFrac,
-                },
-                yaw: wrapAngleRad(pr0.yaw + dy * interpFrac),
-              };
-            });
-            renderCarChaos = { ...renderCarChaos, projectiles: interpProjs };
-          }
-        }
-      }
 
       // Sync countdown & GO! audio cues cleanly once per transition
-      const prevMatchStatus = this.lastMatchStatus;
       if (snap.status === 'countdown') {
         if (snap.countdownSec > 0 && snap.countdownSec !== this.lastCountdownSpoken) {
           this.lastCountdownSpoken = snap.countdownSec;
@@ -3442,7 +3021,6 @@ export class GameEngine {
         soundEngine.playCountdownBeep(true);
       }
       this.lastMatchStatus = snap.status;
-      const justLeftIntro = prevMatchStatus === 'intro' && snap.status !== 'intro';
 
       const isIntro = snap.status === 'intro';
       if (this.cachedIntroOrderIds.length !== snap.players.length) {
@@ -3485,9 +3063,6 @@ export class GameEngine {
           entry.shadow.isVisible = false;
         }
       }
-
-      const interpP0Map = interpS0 ? new Map(interpS0.players.map((pl) => [pl.playerId, pl])) : null;
-      const interpP1Map = interpS1 ? new Map(interpS1.players.map((pl) => [pl.playerId, pl])) : null;
 
       for (const p of snap.players) {
         let entry = this.carRigs.get(p.playerId);
@@ -3643,20 +3218,20 @@ export class GameEngine {
           p.playerId === this.localPlayerId &&
           snap.status === 'playing' &&
           (p.carDestroyedTimer ?? 0) <= 0 &&
+          !p.carEliminated &&
           this.localCarPred !== null;
 
-        const ip0 = !usePred && interpP0Map ? interpP0Map.get(p.playerId) : undefined;
-        const ip1 = !usePred && interpP1Map ? interpP1Map.get(p.playerId) : undefined;
-        const interpSegDist = ip0 && ip1 ? Math.hypot(ip1.pos.x - ip0.pos.x, ip1.pos.z - ip0.pos.z) : 999;
-        const canInterpRemote = Boolean(ip0 && ip1) && interpSegDist < 16;
-
-        const useExtrap =
-          !this.carChaosSim &&
+        const predRp =
           !usePred &&
-          !canInterpRemote &&
-          remoteExtrapSec > 0 &&
+          netActive &&
+          this.predictor.active &&
+          p.playerId !== this.localPlayerId &&
           !p.finished &&
-          (p.carDestroyedTimer ?? 0) <= 0;
+          !p.carEliminated &&
+          (p.carDestroyedTimer ?? 0) <= 0
+            ? this.predictor.getRemoteRenderPose(p.slotIndex)
+            : null;
+        const rp = predRp ?? (!usePred && netActive ? this.netInterp.sample(p.slotIndex) : null);
 
         let targetX = p.pos.x;
         let targetY = p.pos.y;
@@ -3675,114 +3250,30 @@ export class GameEngine {
           targetY = predPose.y;
           targetZ = predPose.z;
           targetYaw = predPose.yaw;
-        } else if (canInterpRemote && ip0 && ip1) {
-          const t = interpFrac;
-          if (interpSegSec <= 0.14 && interpSegDist > 0.01) {
-            // Cubic Hermite spline interpolation for buttery cornering between server snapshots
-            const t2 = t * t;
-            const t3 = t2 * t;
-            const h00 = 2 * t3 - 3 * t2 + 1;
-            const h10 = t3 - 2 * t2 + t;
-            const h01 = -2 * t3 + 3 * t2;
-            const h11 = t3 - t2;
-            targetX = h00 * ip0.pos.x + h10 * (ip0.vel.x * interpSegSec) + h01 * ip1.pos.x + h11 * (ip1.vel.x * interpSegSec);
-            targetZ = h00 * ip0.pos.z + h10 * (ip0.vel.z * interpSegSec) + h01 * ip1.pos.z + h11 * (ip1.vel.z * interpSegSec);
-          } else {
-            targetX = ip0.pos.x + (ip1.pos.x - ip0.pos.x) * t;
-            targetZ = ip0.pos.z + (ip1.pos.z - ip0.pos.z) * t;
-          }
-          targetY = ip0.pos.y + (ip1.pos.y - ip0.pos.y) * t;
-          let rdy = ip1.yaw - ip0.yaw;
-          while (rdy > Math.PI) rdy -= Math.PI * 2;
-          while (rdy < -Math.PI) rdy += Math.PI * 2;
-          targetYaw = wrapAngleRad(ip0.yaw + rdy * t);
-          remoteSpd = (ip0.carSpeed ?? 0) + ((ip1.carSpeed ?? 0) - (ip0.carSpeed ?? 0)) * t;
-          remoteSteer = (ip0.carSteer ?? 0) + ((ip1.carSteer ?? 0) - (ip0.carSteer ?? 0)) * t;
-          if (ip0.carPitch !== undefined && ip1.carPitch !== undefined) {
-            remotePitch = ip0.carPitch + (ip1.carPitch - ip0.carPitch) * t;
-          }
-          if (ip0.carRoll !== undefined && ip1.carRoll !== undefined) {
-            remoteRoll = ip0.carRoll + (ip1.carRoll - ip0.carRoll) * t;
-          }
-          if (ip0.carSuspOffset !== undefined && ip1.carSuspOffset !== undefined) {
-            remoteSusp = ip0.carSuspOffset + (ip1.carSuspOffset - ip0.carSuspOffset) * t;
-          }
-          if (ip0.carSlipRatio !== undefined && ip1.carSlipRatio !== undefined) {
-            remoteSlip = ip0.carSlipRatio + (ip1.carSlipRatio - ip0.carSlipRatio) * t;
-          }
-
-          // Align opponent forward to the same prediction timeline as the local car so collisions meet visually & physically
-          if (this.localCarPred && !p.finished && (p.carDestroyedTimer ?? 0) <= 0) {
-            const projSec = Math.max(0, Math.min(0.28, (localPredServerMs - renderServerMs) / 1000));
-            if (projSec > 0.002) {
-              const baseVx = ip0.vel.x + (ip1.vel.x - ip0.vel.x) * t;
-              const baseVz = ip0.vel.z + (ip1.vel.z - ip0.vel.z) * t;
-              const baseYawVel = (ip0.carYawVel ?? 0) + ((ip1.carYawVel ?? 0) - (ip0.carYawVel ?? 0)) * t;
-              const srcP = t >= 0.5 ? ip1 : ip0;
-              const proxy: RemoteCarProxyState = {
-                carConfig: entry.normalizedCfg,
-                pos: { x: targetX, y: targetY, z: targetZ },
-                vx: baseVx,
-                vz: baseVz,
-                yaw: targetYaw,
-                yawVel: baseYawVel,
-                speed: remoteSpd,
-                suspVel: 0,
-                grounded: srcP.grounded,
-                onShortcut: Boolean(srcP.carOnShortcut),
-                sampleHint: srcP.carSampleHint ?? p.carSampleHint ?? CIRCUIT_FINISH_SAMPLE_IDX,
-                finished: false,
-              };
-              const subSteps = projSec > 0.08 ? 2 : 1;
-              const subDt = projSec / subSteps;
-              for (let si = 0; si < subSteps; si++) {
-                advanceRemoteCarProxy(proxy, subDt);
-              }
-              targetX = proxy.pos.x;
-              if (proxy.grounded) targetY = proxy.pos.y;
-              targetZ = proxy.pos.z;
-              targetYaw = proxy.yaw;
-            }
-          }
-        } else if (useExtrap) {
-          // Track-aware curved dead-reckoning aligned to local prediction timeline during packet delay
-          const totalAheadSec = Math.max(
-            remoteExtrapSec,
-            Math.min(0.42, (localPredServerMs - this.lastSnapServerMs) / 1000),
-          );
-          const effDt = (1 - Math.exp(-totalAheadSec * 1.8)) / 1.8;
-          const proxy = this.buildRemoteCarProxy(p);
-          const subSteps = effDt > 0.08 ? 2 : 1;
-          const subDt = effDt / subSteps;
-          for (let si = 0; si < subSteps; si++) {
-            advanceRemoteCarProxy(proxy, subDt);
-          }
-          targetX = proxy.pos.x;
-          if (proxy.grounded) targetY = proxy.pos.y;
-          targetZ = proxy.pos.z;
-          targetYaw = proxy.yaw;
-        }
-
-        if (!usePred && !this.carChaosSim) {
-          const bump = this.remoteColBump.get(p.playerId);
-          if (bump) {
-            const decay = Math.exp(-10 * dt);
-            bump.dx *= decay;
-            bump.dz *= decay;
-            bump.dyaw *= decay;
-            bump.timer -= dt;
+        } else if (rp) {
+          targetX = rp.x;
+          targetY = rp.y;
+          targetZ = rp.z;
+          targetYaw = rp.yaw;
+          remoteSpd = rp.speed;
+          remoteSteer = rp.steer;
+          remotePitch = rp.pitch;
+          remoteRoll = rp.roll;
+          remoteSusp = rp.susp;
+          remoteSlip = rp.slip;
+          if (rp.mode !== 'interp' && !p.finished && !p.carEliminated && (p.carDestroyedTimer ?? 0) <= 0) {
+            // Dead-reckoning during a network stall: keep the car inside guardrails & on the road surface
+            const exProj = projectToCircuit(targetX, targetZ, rp.onShortcut, rp.sampleHint);
+            const maxExLat = Math.max(1.4, exProj.halfWidth - 1.05);
+            const sideSign = exProj.signedLateral >= 0 ? 1 : -1;
             if (
-              p.finished ||
-              (p.carDestroyedTimer ?? 0) > 0 ||
-              bump.timer <= 0 ||
-              (Math.hypot(bump.dx, bump.dz) < 0.008 && Math.abs(bump.dyaw) < 0.004)
+              exProj.absLateral > maxExLat &&
+              !isForkJunctionOpen(exProj.onShortcut, exProj.sample.idx, sideSign)
             ) {
-              this.remoteColBump.delete(p.playerId);
-            } else {
-              targetX += bump.dx;
-              targetZ += bump.dz;
-              targetYaw = wrapAngleRad(targetYaw + bump.dyaw);
+              targetX = exProj.sample.pos.x + exProj.sample.right.x * sideSign * maxExLat;
+              targetZ = exProj.sample.pos.z + exProj.sample.right.z * sideSign * maxExLat;
             }
+            if (rp.grounded) targetY = exProj.groundY + 0.08;
           }
         }
 
@@ -3802,58 +3293,18 @@ export class GameEngine {
           targetX - entry.rig.root.position.x,
           targetZ - entry.rig.root.position.z,
         );
-        if (this.carChaosSim || usePred || justLeftIntro || visDist > 16) {
-          this.remoteVisErr.delete(p.playerId);
-          entry.rig.root.position.set(targetX, targetY, targetZ);
-          entry.rig.root.rotation.y = targetYaw;
-        } else if (canInterpRemote) {
-          // Direct Cubic Hermite spline evaluation (no second low-pass filter lag); smooth one-shot seam on extrap recovery
-          let rve = this.remoteVisErr.get(p.playerId);
-          if (rve?.wasExtrap) {
-            rve.x = entry.rig.root.position.x - targetX;
-            rve.y = entry.rig.root.position.y - targetY;
-            rve.z = entry.rig.root.position.z - targetZ;
-            rve.yaw = wrapAngleRad(entry.rig.root.rotation.y - targetYaw);
-            rve.wasExtrap = false;
-          }
-          if (rve) {
-            const errBlend = Math.exp(-12 * dt);
-            rve.x *= errBlend;
-            rve.y *= errBlend;
-            rve.z *= errBlend;
-            rve.yaw *= errBlend;
-            if (Math.hypot(rve.x, rve.z) < 0.008 && Math.abs(rve.yaw) < 0.004) {
-              this.remoteVisErr.delete(p.playerId);
-              rve = undefined;
-            }
-          }
-          entry.rig.root.position.set(
-            targetX + (rve?.x ?? 0),
-            targetY + (rve?.y ?? 0),
-            targetZ + (rve?.z ?? 0),
-          );
-          entry.rig.root.rotation.y = wrapAngleRad(targetYaw + (rve?.yaw ?? 0));
-        } else {
-          if (useExtrap) {
-            const prevRve = this.remoteVisErr.get(p.playerId);
-            if (!prevRve) {
-              this.remoteVisErr.set(p.playerId, { x: 0, y: 0, z: 0, yaw: 0, wasExtrap: true });
-            } else {
-              prevRve.wasExtrap = true;
-            }
-          }
-          const alpha = 1 - Math.exp(-(visDist > 0.8 ? 12 : 18) * dt);
-          entry.rig.root.position.x += (targetX - entry.rig.root.position.x) * alpha;
-          entry.rig.root.position.y += (targetY - entry.rig.root.position.y) * alpha;
-          entry.rig.root.position.z += (targetZ - entry.rig.root.position.z) * alpha;
+        // Predicted local car and net-interpolated remote cars are already smooth: apply directly
+        const alpha = this.carChaosSim || usePred || rp || visDist > 16 ? 1 : 1 - Math.exp(-14 * dt);
+        entry.rig.root.position.x += (targetX - entry.rig.root.position.x) * alpha;
+        entry.rig.root.position.y += (targetY - entry.rig.root.position.y) * alpha;
+        entry.rig.root.position.z += (targetZ - entry.rig.root.position.z) * alpha;
 
-          let dyaw = targetYaw - entry.rig.root.rotation.y;
-          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-          entry.rig.root.rotation.y += dyaw * alpha;
-        }
+        let dyaw = targetYaw - entry.rig.root.rotation.y;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        entry.rig.root.rotation.y += dyaw * alpha;
 
-        const isGrounded = usePred ? this.localCarPred!.grounded : p.grounded;
+        const isGrounded = usePred ? this.localCarPred!.grounded : rp ? rp.grounded : p.grounded;
         if (entry.wasGrounded === false && isGrounded) {
           entry.rig.suspDip = -0.065;
         }
@@ -3863,7 +3314,7 @@ export class GameEngine {
         this.updateCarContactShadow(entry, isGrounded, carPitchVal);
 
         const spd = predPose ? predPose.speed : remoteSpd;
-        const isDrifting = usePred ? this.localCarPred!.drifting : Boolean(p.carDrifting);
+        const isDrifting = usePred ? this.localCarPred!.drifting : rp ? rp.drifting : Boolean(p.carDrifting);
         const prevSpd = this.prevCarSpeeds.get(p.playerId) ?? spd;
         this.prevCarSpeeds.set(p.playerId, spd);
         const isLocalCar = p.playerId === this.localPlayerId;
@@ -3918,12 +3369,10 @@ export class GameEngine {
         }
       }
 
+      this.netInterp.endFrame();
+
       if (renderCarChaos) {
         const nowPerf = performance.now();
-        const leadProjSec =
-          !this.carChaosSim && snap.status === 'playing' && this.localCarPred
-            ? Math.max(0, Math.min(0.32, (localPredServerMs - baseProjServerMs) / 1000))
-            : 0;
 
         // 1) Optimistic box hide until server confirms
         let alignedBoxes = renderCarChaos.itemBoxes;
@@ -3941,71 +3390,13 @@ export class GameEngine {
           }
         }
 
-        // 2) Timeline-align projectiles to live rendered cars + ensure launch ahead of shooter bumper
+        // 2) Missiles ride the same sim-time interpolation as the cars + local optimistic launches
         let alignedProjs: CarProjectileState[] = renderCarChaos.projectiles.map((pr) => {
-          let px = pr.pos.x;
-          let py = pr.pos.y;
-          let pz = pr.pos.z;
-          let pyaw = pr.yaw;
-
-          if (leadProjSec > 0.002) {
-            const tgtEntry = pr.targetId ? this.carRigs.get(pr.targetId) : undefined;
-            const tgtPos = tgtEntry ? tgtEntry.rig.root.position : null;
-            const subSteps = leadProjSec > 0.09 ? 2 : 1;
-            const subDt = leadProjSec / subSteps;
-            for (let si = 0; si < subSteps; si++) {
-              if (pr.kind === 'straight_rocket') {
-                px += Math.sin(pyaw) * pr.speed * subDt;
-                pz += Math.cos(pyaw) * pr.speed * subDt;
-                const pProj = projectToCircuit(px, pz, false);
-                py = pProj.groundY + 0.72;
-                continue;
-              }
-              if (pr.kind === 'leader_missile') {
-                if (tgtPos) {
-                  const distToTgt = Math.hypot(tgtPos.x - px, tgtPos.z - pz);
-                  if (distToTgt < 1.35) break;
-                  const desiredYaw = Math.atan2(tgtPos.x - px, tgtPos.z - pz);
-                  const diff = wrapAngleRad(desiredYaw - pyaw);
-                  const maxTurn = 8.4 * subDt;
-                  pyaw = wrapAngleRad(pyaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-                }
-                const stepMove = pr.speed * subDt;
-                px += Math.sin(pyaw) * stepMove;
-                pz += Math.cos(pyaw) * stepMove;
-                const pProj = projectToCircuit(px, pz, false);
-                const dToTarget = tgtPos ? Math.hypot(tgtPos.x - px, tgtPos.z - pz) : 999;
-                const diveAlpha = Math.max(0, Math.min(1, (dToTarget - 4) / 22));
-                py = pProj.groundY + 0.9 + diveAlpha * 2.5;
-                continue;
-              }
-              if (tgtPos) {
-                const distToTgt = Math.hypot(tgtPos.x - px, tgtPos.z - pz);
-                if (distToTgt < 1.25) break;
-                if (distToTgt < 28) {
-                  const desiredYaw = Math.atan2(tgtPos.x - px, tgtPos.z - pz);
-                  const diff = wrapAngleRad(desiredYaw - pyaw);
-                  const maxTurn = 6.4 * subDt;
-                  pyaw = wrapAngleRad(pyaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-                }
-              }
-              const stepMove = pr.speed * subDt;
-              if (tgtPos) {
-                const distNow = Math.hypot(tgtPos.x - px, tgtPos.z - pz);
-                if (stepMove >= Math.max(0.1, distNow - 1.0)) {
-                  const ratio = Math.max(0, (distNow - 1.0) / Math.max(0.01, stepMove));
-                  px += Math.sin(pyaw) * stepMove * ratio;
-                  pz += Math.cos(pyaw) * stepMove * ratio;
-                  py = Math.max(py, tgtPos.y + 0.72);
-                  break;
-                }
-              }
-              px += Math.sin(pyaw) * stepMove;
-              pz += Math.cos(pyaw) * stepMove;
-              const pProj = projectToCircuit(px, pz, false);
-              py = pProj.groundY + 0.72;
-            }
-          }
+          const q = netActive ? this.netInterp.sampleProjectile(projectileNumericId(pr.id)) : null;
+          let px = q ? q.x : pr.pos.x;
+          let py = q ? q.y : pr.pos.y;
+          let pz = q ? q.z : pr.pos.z;
+          const pyaw = q ? q.yaw : pr.yaw;
 
           const ownerEntry = this.carRigs.get(pr.ownerId);
           if (ownerEntry && pr.life > 7.7) {
@@ -4023,7 +3414,9 @@ export class GameEngine {
             }
           }
 
-          return { ...pr, pos: { x: px, y: py, z: pz }, yaw: pyaw };
+          return q || (px !== pr.pos.x || pz !== pr.pos.z)
+            ? { ...pr, pos: { x: px, y: py, z: pz }, yaw: pyaw }
+            : pr;
         });
 
         if (!this.carChaosSim && this.optimisticMissiles.length > 0) {
@@ -4087,9 +3480,6 @@ export class GameEngine {
         // 3) Center all electric shockwaves strictly around their caster car's live rendered position
         let alignedShockwaves: CarShockwaveState[] = renderCarChaos.shockwaves.map((sw) => {
           const ownerEntry = this.carRigs.get(sw.ownerId);
-          const adjLife = Math.max(0.01, sw.life - leadProjSec);
-          const frac = 1 - adjLife / Math.max(0.01, sw.maxLife);
-          const adjRadius = 1.6 + (sw.maxRadius - 1.6) * Math.max(0, Math.min(1, frac));
           const pos = ownerEntry
             ? {
                 x: ownerEntry.rig.root.position.x,
@@ -4100,8 +3490,6 @@ export class GameEngine {
           return {
             ...sw,
             pos,
-            life: adjLife,
-            radius: adjRadius,
           };
         });
 
@@ -4122,9 +3510,9 @@ export class GameEngine {
                 ? { x: op.x, y: op.y + 0.55, z: op.z }
                 : this.localCarPred
                   ? {
-                      x: this.localCarPred.pos.x + this.predErrX,
+                      x: this.localCarPred.pos.x + this.predictor.errX,
                       y: this.localCarPred.pos.y + 0.55,
-                      z: this.localCarPred.pos.z + this.predErrZ,
+                      z: this.localCarPred.pos.z + this.predictor.errZ,
                     }
                   : { x: 0, y: 0.55, z: 0 };
               activeSwOpt.push(osw);
