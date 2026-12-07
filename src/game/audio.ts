@@ -1,6 +1,5 @@
 import {
   CarModelId,
-  getCarGearProfile,
   getCarPhysicsSpec,
   WorldId,
 } from '../shared/types.ts';
@@ -242,6 +241,17 @@ const CAR_ENGINE_PROFILES: Record<CarModelId, CarEngineAudioProfile> = {
     backfireChance: 0.7,
   },
 };
+
+function getCarGearProfile(modelId: CarModelId): { gears: number; upThresholds: number[] } {
+  const gears = CAR_ENGINE_PROFILES[modelId]?.gears ?? 5;
+  if (gears <= 4) {
+    return { gears: 4, upThresholds: [0, 0.28, 0.56, 0.82, 2.0] };
+  }
+  if (gears >= 6) {
+    return { gears: 6, upThresholds: [0, 0.19, 0.37, 0.55, 0.72, 0.88, 2.0] };
+  }
+  return { gears: 5, upThresholds: [0, 0.22, 0.43, 0.65, 0.84, 2.0] };
+}
 
 type StepSchedulerFn = (step: number, time: number) => void;
 
@@ -1246,6 +1256,19 @@ class SoundEngine {
     notes.forEach((n, idx) => {
       this.playTone(n, n, 0.14, 'sine', 0.16, idx * 0.07);
     });
+  }
+
+  public playCarOilSlip(): void {
+    // Tire hydroplane / skid sweep
+    this.playNoiseBurst(0.32, 'bandpass', 980, 320, 1.8, 0.16);
+    this.playTone(460, 185, 0.28, 'triangle', 0.12);
+  }
+
+  public playCarKnockout(): void {
+    // Dramatic elimination horn + deep boom
+    this.playTone(130, 52, 0.55, 'sawtooth', 0.22);
+    this.playTone(220, 110, 0.48, 'triangle', 0.18, 0.06);
+    this.playNoiseBurst(0.42, 'lowpass', 580, 95, 0.85, 0.26);
   }
 
   public playIntroCameraWhoosh(): void {

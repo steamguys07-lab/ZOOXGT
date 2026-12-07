@@ -6,10 +6,13 @@ import {
   Biohazard,
   Bomb,
   Crosshair,
+  Crown,
+  Droplet,
   EyeOff,
   Flame,
   Hand,
   LogOut,
+  Magnet,
   OctagonAlert,
   Radio,
   Rocket,
@@ -46,8 +49,16 @@ function renderPowerupIcon(kind: CarPowerupKind | null | undefined) {
   switch (kind) {
     case 'homing_missile':
       return <Rocket className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
+    case 'triple_missile':
+      return <Crosshair className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
+    case 'leader_missile':
+      return <Crown className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
     case 'bomb':
       return <Bomb className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
+    case 'oil_slick':
+      return <Droplet className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
+    case 'mud_trap':
+      return <Magnet className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
     case 'lightning':
       return <Zap className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5]" />;
     case 'turbo':
@@ -137,7 +148,7 @@ const MobileControlsInner: React.FC<MobileControlsProps> = ({
   const hsRole = localPlayer?.hsRole;
   const isHidden = Boolean(localPlayer?.hiddenSpotId);
   const canMove = isCarChaos
-    ? (localPlayer?.carDestroyedTimer ?? 0) <= 0
+    ? (localPlayer?.carDestroyedTimer ?? 0) <= 0 && !localPlayer?.carEliminated
     : isAlive && !isHidden;
 
   const controlsContainerRef = useRef<HTMLDivElement>(null);

@@ -1,10 +1,8 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
-  Car,
   Coins,
   Eye,
-  Flag,
   Gamepad2,
   Globe,
   Monitor,
@@ -12,18 +10,10 @@ import {
   Trophy,
   Users,
   Volume2,
-  Wrench,
 } from 'lucide-react';
 import { soundEngine } from '../game/audio.ts';
+import { api, getConfiguredServerUrl, setConfiguredServerUrl } from '../services/api.ts';
 import {
-  api,
-  DEFAULT_APK_SERVER_URL,
-  getConfiguredServerUrl,
-  setConfiguredServerUrl,
-} from '../services/api.ts';
-import {
-  CarConfig,
-  CharacterSkin,
   DriveControlStyle,
   getAnimalDef,
   GraphicsQuality,
@@ -31,40 +21,20 @@ import {
   RoomMode,
   WorldId,
 } from '../shared/types.ts';
-import { CarGaragePanel } from './CarGaragePanel.tsx';
 import { CharacterStudio3D } from './CharacterStudio3D.tsx';
-import { MAP_ARTWORK } from './MapPickerModal.tsx';
 
 export const PlayHubScreen: React.FC<{
   wsConnected: boolean;
-  serverWaking?: boolean;
-  profile?: PlayerProfile;
-  quality?: GraphicsQuality;
-  onUpdateCar?: (car: CarConfig) => Promise<void>;
-  onUpdateSkin?: (skin: CharacterSkin) => Promise<void>;
-  onUnlockItem?: (itemId: string) => Promise<void>;
-  onStartCarChaosSolo?: () => void;
   onCreateRoom: (mode: RoomMode, worldId: WorldId, isPublic: boolean) => void;
   onJoinCode: (code: string) => void;
-  onRetryConnect?: () => void;
   onBack: () => void;
 }> = ({
   wsConnected,
-  serverWaking = false,
-  profile,
-  quality,
-  onUpdateCar,
-  onUpdateSkin,
-  onUnlockItem,
-  onStartCarChaosSolo,
   onCreateRoom,
   onJoinCode,
-  onRetryConnect,
   onBack,
 }) => {
   const [code, setCode] = useState('');
-  const [carRoomMode, setCarRoomMode] = useState<RoomMode>('carchaos6');
-  const [showGarageModal, setShowGarageModal] = useState(false);
 
   return (
     <div className="h-full w-full flex flex-col game-backdrop text-white overflow-hidden">
@@ -80,134 +50,53 @@ export const PlayHubScreen: React.FC<{
         </button>
 
         <h1 className="font-display text-sm sm:text-xl compact-h:text-base font-extrabold uppercase tracking-wide text-stroke-md flex items-center gap-1.5 sm:gap-2 min-w-0 truncate">
-          <Car className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
-          <span className="truncate">ZOOX · Corse</span>
+          <Users className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
+          <span className="truncate">Lobby Privata</span>
         </h1>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!wsConnected) onRetryConnect?.();
-          }}
-          disabled={wsConnected}
-          className="text-right leading-tight shrink-0 min-w-[52px] sm:min-w-[68px] disabled:cursor-default"
-        >
+        <div className="text-right leading-tight shrink-0 min-w-[52px] sm:min-w-[68px]">
           <p className="font-display text-[10px] sm:text-xs font-extrabold text-stroke-sm">
             Stato
           </p>
           <p
             className={`font-display text-[10px] sm:text-xs font-extrabold text-stroke-sm ${
-              wsConnected
-                ? 'text-amber-300'
-                : serverWaking
-                  ? 'text-sky-300 animate-pulse'
-                  : 'text-rose-300 underline decoration-dotted'
+              wsConnected ? 'text-amber-300' : 'text-rose-300'
             }`}
           >
-            {wsConnected ? 'Online' : serverWaking ? 'Avvio...' : 'Offline'}
+            {wsConnected ? 'Online' : 'Offline'}
           </p>
-        </button>
+        </div>
       </header>
 
-      {/* Main 2-Column Responsive Cards */}
+      {/* Main 2-Column Responsive Cards: Crea Stanza Online & Entra con Codice */}
       <div className="flex-1 min-h-0 overflow-y-auto px-safe px-3 sm:px-6 py-3 sm:py-4 compact-h:py-1.5 pb-safe compact-h:pb-1.5 flex items-start justify-center">
-        <div className="w-full max-w-[820px] grid grid-cols-1 min-[560px]:grid-cols-2 gap-3.5 sm:gap-5 compact-h:gap-2.5 items-stretch my-0 min-[560px]:my-auto">
-          {/* Left Card: Crea Stanza ZOOX */}
+        <div className="w-full max-w-[780px] grid grid-cols-1 min-[560px]:grid-cols-2 gap-3.5 sm:gap-5 compact-h:gap-2.5 items-stretch my-0 min-[560px]:my-auto">
+          {/* Left Card: Crea Stanza Online */}
           <section className="game-panel rounded-2xl overflow-hidden flex flex-col">
             <div className="game-panel-header py-2 compact-h:py-1 px-3 text-center">
               <h2 className="font-display text-base sm:text-lg compact-h:text-sm font-extrabold tracking-wide text-stroke-sm">
-                Crea Stanza · ZOOX
+                Crea Stanza
               </h2>
             </div>
 
-            <div className="p-3.5 sm:p-4 compact-h:p-2.5 flex-1 flex flex-col justify-between gap-2.5 compact-h:gap-1.5">
-              <p className="text-xs sm:text-[13px] font-bold text-sky-50/95 text-center leading-snug compact-h:hidden">
-                Sfida altri piloti sul Circuito Gran Premio tra rampe, turbo e potenziamenti!
+            <div className="p-4 sm:p-5 compact-h:p-3 flex-1 flex flex-col items-center justify-between gap-4 compact-h:gap-2 text-center">
+              <div className="w-12 h-12 compact-h:w-9 compact-h:h-9 rounded-2xl bg-[#06133A]/85 border-2 border-[#38BDF8]/60 flex items-center justify-center shadow-[0_3px_0_#07153D]">
+                <Users className="w-6 h-6 compact-h:w-5 compact-h:h-5 text-amber-300" />
+              </div>
+
+              <p className="text-xs sm:text-[13px] font-bold text-sky-50/95 leading-snug max-w-[260px]">
+                Crea una stanza privata e invita gli amici: dentro la lobby sceglierai mappa, piloti, bot e regole.
               </p>
 
-              {/* Max Drivers */}
-              <div className="grid grid-cols-3 gap-2 compact-h:gap-1.5">
-                {(
-                  [
-                    ['carchaos4', '4 Piloti'],
-                    ['carchaos6', '6 Piloti'],
-                    ['carchaos8', '8 Piloti'],
-                  ] as [RoomMode, string][]
-                ).map(([m, lbl]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setCarRoomMode(m)}
-                    className={`game-btn py-1.5 compact-h:py-1 rounded-lg font-display text-[11px] sm:text-xs compact-h:text-[10px] font-extrabold text-stroke-sm ${
-                      carRoomMode === m ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-sky-100'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              {/* Circuito Gran Premio Banner */}
-              <div className="w-full rounded-xl border-2 border-[#07153D] bg-[#06133A]/85 p-2 compact-h:p-1.5 flex items-center gap-3 compact-h:gap-2 text-left shadow-[0_3px_0_#07153D]">
-                <div
-                  className="w-16 h-10 compact-h:w-12 compact-h:h-8 rounded-lg border border-[#07153D] overflow-hidden shrink-0 flex items-center justify-center"
-                  style={{
-                    background: 'linear-gradient(135deg, #38BDF8 0%, #1D4ED8 100%)',
-                  }}
-                >
-                  <img
-                    src={MAP_ARTWORK.circuit}
-                    alt="Circuito Gran Premio"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-[10px] compact-h:text-[9px] font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1">
-                    <Flag className="w-3 h-3 text-amber-300 shrink-0" />
-                    3 Giri · Rampe, Turbo &amp; Armi
-                  </p>
-                  <p className="font-display text-sm compact-h:text-xs font-extrabold text-white truncate text-stroke-sm">
-                    Circuito Gran Premio
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2 compact-h:space-y-1.5">
-                <button
-                  type="button"
-                  disabled={!wsConnected}
-                  onClick={() => onCreateRoom(carRoomMode, 'circuit', false)}
-                  className="game-btn game-btn-yellow w-full py-2.5 compact-h:py-1.5 rounded-xl font-display text-sm sm:text-base compact-h:text-xs font-extrabold tracking-wide text-stroke-sm flex items-center justify-center gap-2 disabled:opacity-50"
-                >
-                  <Users className="w-4 h-4 compact-h:w-3.5 compact-h:h-3.5 shrink-0" />
-                  <span>Crea Stanza Online</span>
-                </button>
-
-                <div className="grid grid-cols-2 gap-2 compact-h:gap-1.5">
-                  {onStartCarChaosSolo && (
-                    <button
-                      type="button"
-                      onClick={onStartCarChaosSolo}
-                      className="game-btn game-btn-blue py-2 compact-h:py-1.5 rounded-xl font-display text-xs compact-h:text-[11px] font-extrabold uppercase text-stroke-sm flex items-center justify-center gap-1.5"
-                    >
-                      <Flag className="w-3.5 h-3.5 shrink-0" />
-                      <span>Solo vs CPU</span>
-                    </button>
-                  )}
-
-                  {onUpdateCar && (
-                    <button
-                      type="button"
-                      onClick={() => setShowGarageModal(true)}
-                      className="game-btn game-btn-cyan py-2 compact-h:py-1.5 rounded-xl font-display text-xs compact-h:text-[11px] font-extrabold uppercase text-stroke-sm flex items-center justify-center gap-1.5"
-                    >
-                      <Wrench className="w-3.5 h-3.5 shrink-0" />
-                      <span>Garage Auto</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+              <button
+                type="button"
+                disabled={!wsConnected}
+                onClick={() => onCreateRoom('carchaos6', 'circuit', false)}
+                className="game-btn game-btn-yellow w-full py-2.5 sm:py-3 compact-h:py-2 rounded-xl font-display text-sm sm:text-base compact-h:text-xs font-extrabold tracking-wide text-stroke-sm flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <Users className="w-4 h-4 compact-h:w-3.5 compact-h:h-3.5 shrink-0" />
+                <span>Crea Stanza Online</span>
+              </button>
             </div>
           </section>
 
@@ -219,7 +108,7 @@ export const PlayHubScreen: React.FC<{
               </h2>
             </div>
 
-            <div className="p-3.5 sm:p-4 compact-h:p-2.5 flex-1 flex flex-col items-center justify-between gap-3 compact-h:gap-1.5 text-center">
+            <div className="p-4 sm:p-5 compact-h:p-3 flex-1 flex flex-col items-center justify-between gap-3 compact-h:gap-1.5 text-center">
               <div className="w-full flex flex-col items-center gap-2 compact-h:gap-1.5 pt-1 compact-h:pt-0">
                 <p className="font-display text-sm sm:text-base compact-h:text-xs font-extrabold text-amber-300 text-stroke-sm">
                   Inserisci codice stanza
@@ -236,14 +125,14 @@ export const PlayHubScreen: React.FC<{
               </div>
 
               <p className="text-[11px] sm:text-xs font-bold text-sky-50/90 max-w-[240px] leading-snug compact-h:hidden">
-                Inserisci il codice condiviso da un amico per entrare subito in gara su ZOOX.
+                Inserisci il codice condiviso da un amico per entrare subito nella sua lobby.
               </p>
 
               <button
                 type="button"
                 disabled={!wsConnected || code.trim().length < 4}
                 onClick={() => onJoinCode(code.trim())}
-                className="game-btn game-btn-yellow w-full max-w-[210px] py-2.5 compact-h:py-1.5 rounded-xl font-display text-base sm:text-lg compact-h:text-sm font-extrabold tracking-wide text-stroke-sm disabled:opacity-50"
+                className="game-btn game-btn-yellow w-full max-w-[210px] py-2.5 sm:py-3 compact-h:py-2 rounded-xl font-display text-base sm:text-lg compact-h:text-sm font-extrabold tracking-wide text-stroke-sm disabled:opacity-50"
               >
                 Entra
               </button>
@@ -251,24 +140,6 @@ export const PlayHubScreen: React.FC<{
           </section>
         </div>
       </div>
-
-      {/* Quick Car Garage Modal */}
-      {showGarageModal && onUpdateCar && (
-        <div className="fixed inset-0 z-50 bg-black/85">
-          <CarGaragePanel
-            carConfig={profile?.equippedCar}
-            skin={profile?.equippedSkin}
-            coins={profile?.coins}
-            unlockedCosmetics={profile?.unlockedCosmetics}
-            quality={quality}
-            onSaveCar={onUpdateCar}
-            onUpdateSkin={onUpdateSkin}
-            onUnlockItem={onUnlockItem}
-            onClose={() => setShowGarageModal(false)}
-            title="GARAGE AUTO"
-          />
-        </div>
-      )}
     </div>
   );
 };
@@ -806,7 +677,7 @@ export const SettingsScreen: React.FC<{
                       setServerUrl(e.target.value);
                       setServerSavedMsg('');
                     }}
-                    placeholder={DEFAULT_APK_SERVER_URL}
+                    placeholder="https://tuo-server-zoox.example.com"
                     className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#06133A]/85 border-2 border-[#07153D] text-xs font-mono-num text-white placeholder:text-sky-200/50"
                   />
                   <button

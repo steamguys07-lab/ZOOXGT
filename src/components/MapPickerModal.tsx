@@ -1,14 +1,33 @@
 import React, { useState } from 'react';
 import { Check, Map as MapIcon, X } from 'lucide-react';
-import circuitArt from '../assets/images/map_circuit_chaos_1796413462993.jpg';
+import { getPreferredCircuitTrack } from '../game/circuitTrackPref.ts';
 import { WORLD_LIST } from '../shared/levels.ts';
-import { WorldId } from '../shared/types.ts';
+import { CircuitTrackId, WorldId } from '../shared/types.ts';
+import { TrackPreviewImage } from './TrackPreviewImage.tsx';
 
 export const MAP_ARTWORK: Record<WorldId, string> = {
   complex: '/assets/aistudio/image_889ff161.png',
-  circuit: circuitArt,
+  circuit: '/src/assets/images/map_circuit_chaos_1796413462993.jpg',
   island: '/src/assets/images/map_volcano_1796326769237.jpg',
   lab: '/src/assets/images/map_city_1796326769709.jpg',
+};
+
+export const CIRCUIT_TRACK_META: Record<
+  CircuitTrackId,
+  { id: CircuitTrackId; name: string; subtitle: string; gradient: string }
+> = {
+  classic: {
+    id: 'classic',
+    name: 'Circuito Gran Premio',
+    subtitle: 'Viadotti, scorciatoia & parabolica veloce',
+    gradient: 'linear-gradient(135deg, #38BDF8 0%, #1D4ED8 100%)',
+  },
+  ring: {
+    id: 'ring',
+    name: 'Zoox Ring',
+    subtitle: 'Lago alpino, villaggio, chicane & tornanti',
+    gradient: 'linear-gradient(135deg, #06B6D4 0%, #0F766E 100%)',
+  },
 };
 
 interface MapPickerModalProps {
@@ -73,7 +92,13 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                       background: `linear-gradient(135deg, ${world.skyTop} 0%, ${world.themeColor} 100%)`,
                     }}
                   >
-                    {!isBroken ? (
+                    {world.id === 'circuit' ? (
+                      <TrackPreviewImage
+                        trackId={getPreferredCircuitTrack()}
+                        alt={world.name}
+                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      />
+                    ) : !isBroken ? (
                       <img
                         src={imgSrc}
                         alt={world.name}

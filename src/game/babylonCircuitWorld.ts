@@ -17,18 +17,25 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import {
+  CIRCUIT_ALT_MERGE_MAIN_IDX,
   CIRCUIT_ALT_SAMPLES,
   CIRCUIT_ALT_SPLIT_MAIN_IDX,
   CIRCUIT_BOOST_PADS,
   CIRCUIT_FINISH_SAMPLE_IDX,
+  CIRCUIT_FORK_CONNECTORS,
+  CIRCUIT_FORK_MERGE_SIDE,
+  CIRCUIT_FORK_SPLIT_SIDE,
   CIRCUIT_MUD_ZONES,
   CIRCUIT_RAMPS,
   CIRCUIT_SAMPLES,
+  CIRCUIT_TRACK_ID,
   CircuitMudZone,
   TrackSample,
+  getOtherRoadEdgeSurface,
   isForkJunctionOpen,
   projectToCircuit,
 } from '../shared/circuitMap.ts';
+import { SCENERY_GROUND_CX, SCENERY_GROUND_CZ, SCENERY_GROUND_SIZE, SCENERY_GROUND_Y, buildCircuitSceneryAsync } from './circuitScenery.ts';
 import type {
   CarChaosMatchState,
   CarPowerupKind,
@@ -45,28 +52,167 @@ function buildRibbonRoadMesh(
   yOffset: number,
   uvRepeatPerMeter: number,
   scene: Scene,
+  isShortcut = false,
 ): Mesh {
   const count = closed ? samples.length + 1 : samples.length;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  const innerFrac = 0.85; // maps to u=0.075 / 0.925 (inside white edge line & red/white curb)
+  const sampleYAt = (x: number, z: number, baseY: number): number => {
+    if (!isShortcut) return baseY + yOffset;
+    const other = getOtherRoadEdgeSurface(true, x, z);
+    if (other.clear >= 4.5) return baseY + yOffset;
+    const t = Math.max(0, Math.min(1, other.clear / 4.5));
+    const w = 1 - t * t * (3 - 2 * t);
+    return (baseY * (1 - w) + other.groundY * w) + yOffset;
+  };
+
   for (let i = 0; i < count; i++) {
-    const s = samples[i % samples.length];
+    const idx = i % samples.length;
+    const s = samples[idx];
     const hw = s.halfWidth + lateralPadding;
-    const lx = s.pos.x - s.right.x * hw;
-    const lz = s.pos.z - s.right.z * hw;
-    const rx = s.pos.x + s.right.x * hw;
-    const rz = s.pos.z + s.right.z * hw;
-    const y = s.pos.y + yOffset;
+    const hwIn = hw * innerFrac;
+    const lxOut = s.pos.x - s.right.x * hw;
+    const lzOut = s.pos.z - s.right.z * hw;
+    const lxIn = s.pos.x - s.right.x * hwIn;
+    const lzIn = s.pos.z - s.right.z * hwIn;
+    const rxIn = s.pos.x + s.right.x * hwIn;
+    const rzIn = s.pos.z + s.right.z * hwIn;
+    const rxOut = s.pos.x + s.right.x * hw;
+    const rzOut = s.pos.z + s.right.z * hw;
+
     const vCoord =
       (i === samples.length ? samples[samples.length - 1].s + 3 : s.s) * uvRepeatPerMeter;
 
-    positions.push(lx, y, lz, rx, y, rz);
-    uvs.push(0, vCoord, 1, vCoord);
+    const hideCurbL =
+      isForkJunctionOpen(isShortcut, idx, -1) ||
+      getOtherRoadEdgeSurface(isShortcut, lxOut, lzOut).clear < 0.35;
+    const hideCurbR =
+      isForkJunctionOpen(isShortcut, idx, 1) ||
+      getOtherRoadEdgeSurface(isShortcut, rxOut, rzOut).clear < 0.35;
+
+    positions.push(
+      lxOut, sampleYAt(lxOut, lzOut, s.pos.y), lzOut,
+      lxIn, sampleYAt(lxIn, lzIn, s.pos.y), lzIn,
+      rxIn, sampleYAt(rxIn, rzIn, s.pos.y), rzIn,
+      rxOut, sampleYAt(rxOut, rzOut, s.pos.y), rzOut,
+    );
+    uvs.push(
+      hideCurbL ? 0.095 : 0, vCoord,
+      0.075, vCoord,
+      0.925, vCoord,
+      hideCurbR ? 0.905 : 1, vCoord,
+    );
   }
 
   for (let i = 0; i < count - 1; i++) {
+    const r0 = i * 4;
+    const r1 = (i + 1) * 4;
+    for (let c = 0; c < 3; c++) {
+      const b0 = r0 + c;
+      const b1 = r0 + c + 1;
+      const t0 = r1 + c;
+      const t1 = r1 + c + 1;
+      indices.push(b0, t0, b1, b1, t0, t1);
+    }
+  }
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  vd.normals = normals;
+  vd.uvs = uvs;
+
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh);
+  return mesh;
+}
+
+function buildVergeSideRibbon(
+  name: string,
+  samples: TrackSample[],
+  closed: boolean,
+  isShortcut: boolean,
+  sideSign: -1 | 1,
+  outerPadding: number,
+  yOffset: number,
+  uvRepeatPerMeter: number,
+  scene: Scene,
+): Mesh {
+  const count = closed ? samples.length + 1 : samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const rowBlocked: boolean[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const idx = i % samples.length;
+    const s = samples[idx];
+    const inLat = s.halfWidth - 0.05;
+    let outLat = s.halfWidth + outerPadding;
+
+    const ix = s.pos.x + s.right.x * sideSign * inLat;
+    const iz = s.pos.z + s.right.z * sideSign * inLat;
+    const inSurf = getOtherRoadEdgeSurface(isShortcut, ix, iz);
+    let blocked = isForkJunctionOpen(isShortcut, idx, sideSign) || inSurf.clear < 0.15;
+
+    let ox = s.pos.x + s.right.x * sideSign * outLat;
+    let oz = s.pos.z + s.right.z * sideSign * outLat;
+    let outSurf = getOtherRoadEdgeSurface(isShortcut, ox, oz);
+
+    if (!blocked && outSurf.clear < 0.15) {
+      let lo = inLat;
+      let hi = outLat;
+      for (let it = 0; it < 6; it++) {
+        const mid = (lo + hi) * 0.5;
+        const mx = s.pos.x + s.right.x * sideSign * mid;
+        const mz = s.pos.z + s.right.z * sideSign * mid;
+        if (getOtherRoadEdgeSurface(isShortcut, mx, mz).clear >= 0.15) lo = mid;
+        else hi = mid;
+      }
+      outLat = lo;
+      ox = s.pos.x + s.right.x * sideSign * outLat;
+      oz = s.pos.z + s.right.z * sideSign * outLat;
+      outSurf = getOtherRoadEdgeSurface(isShortcut, ox, oz);
+      if (outLat - inLat < 0.15) blocked = true;
+    }
+
+    const yIn =
+      inSurf.clear < 4.5
+        ? (() => {
+            const t = Math.max(0, Math.min(1, inSurf.clear / 4.5));
+            const w = 1 - t * t * (3 - 2 * t);
+            return s.pos.y * (1 - w) + inSurf.groundY * w + yOffset;
+          })()
+        : s.pos.y + yOffset;
+    const yOut =
+      outSurf.clear < 4.5
+        ? (() => {
+            const t = Math.max(0, Math.min(1, outSurf.clear / 4.5));
+            const w = 1 - t * t * (3 - 2 * t);
+            return s.pos.y * (1 - w) + outSurf.groundY * w + yOffset;
+          })()
+        : s.pos.y + yOffset;
+
+    const vCoord =
+      (i === samples.length ? samples[samples.length - 1].s + 3 : s.s) * uvRepeatPerMeter;
+
+    if (sideSign < 0) {
+      positions.push(ox, yOut, oz, ix, yIn, iz);
+      uvs.push(0, vCoord, 0.13, vCoord);
+    } else {
+      positions.push(ix, yIn, iz, ox, yOut, oz);
+      uvs.push(0.87, vCoord, 1, vCoord);
+    }
+    rowBlocked.push(blocked);
+  }
+
+  for (let i = 0; i < count - 1; i++) {
+    if (rowBlocked[i] || rowBlocked[i + 1]) continue;
     const b0 = i * 2;
     const b1 = b0 + 1;
     const t0 = b0 + 2;
@@ -143,6 +289,7 @@ function buildDeckSkirtRibbon(
   lateralOffset: number,
   skirtDepth: number,
   scene: Scene,
+  shouldSkipSeg?: (idx: number) => boolean,
 ): Mesh {
   const count = closed ? samples.length + 1 : samples.length;
   const positions: number[] = [];
@@ -162,6 +309,9 @@ function buildDeckSkirtRibbon(
   }
 
   for (let i = 0; i < count - 1; i++) {
+    const idxA = i % samples.length;
+    const idxB = (i + 1) % samples.length;
+    if (shouldSkipSeg && (shouldSkipSeg(idxA) || shouldSkipSeg(idxB))) continue;
     const b0 = i * 2;
     const t0 = b0 + 1;
     const b1 = b0 + 2;
@@ -214,7 +364,9 @@ function buildGuardrailRibbon(
   }
 
   for (let i = 0; i < count - 1; i++) {
-    if (shouldSkipSeg(i % samples.length)) continue;
+    const idxA = i % samples.length;
+    const idxB = (i + 1) % samples.length;
+    if (shouldSkipSeg(idxA) || shouldSkipSeg(idxB)) continue;
     const b0 = i * 2;
     const t0 = b0 + 1;
     const b1 = b0 + 2;
@@ -235,6 +387,39 @@ function buildGuardrailRibbon(
   vd.uvs = uvs;
 
   const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh);
+  return mesh;
+}
+
+function buildGuardrailForkConnectors(wallHeight: number, scene: Scene): Mesh | null {
+  if (CIRCUIT_FORK_CONNECTORS.length === 0) return null;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vBase = 0;
+  for (const seg of CIRCUIT_FORK_CONNECTORS) {
+    const segLen = Math.max(0.5, seg.len);
+    positions.push(
+      seg.ax, seg.ay + 0.14, seg.az,
+      seg.ax, seg.ay + wallHeight, seg.az,
+      seg.bx, seg.by + 0.14, seg.bz,
+      seg.bx, seg.by + wallHeight, seg.bz,
+    );
+    uvs.push(0, 0, 1, 0, 0, segLen * 0.28, 1, segLen * 0.28);
+    indices.push(vBase, vBase + 1, vBase + 2, vBase + 1, vBase + 3, vBase + 2);
+    vBase += 4;
+  }
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.indices = indices;
+  vd.normals = normals;
+  vd.uvs = uvs;
+
+  const mesh = new Mesh('circuit_rail_fork_connectors', scene);
   vd.applyToMesh(mesh);
   return mesh;
 }
@@ -312,8 +497,8 @@ function createRampWedgeMesh(
   const hl = length * 0.5;
 
   const positions = [
-    hw, 0.0, -hl,
-    -hw, 0.0, -hl,
+    hw, 0.02, -hl,
+    -hw, 0.02, -hl,
     -hw, height, hl,
     hw, height, hl,
 
@@ -411,97 +596,131 @@ function makeGravelVergeTexture(scene: Scene): DynamicTexture {
 function makeAsphaltTexture(scene: Scene): DynamicTexture {
   const tex = new DynamicTexture('circuit_road_tex', { width: 512, height: 512 }, scene, true);
   const ctx = tex.getContext() as CanvasRenderingContext2D;
-  // base catrame
-  ctx.fillStyle = '#2A313D';
+  ctx.fillStyle = '#27303F';
   ctx.fillRect(0, 0, 512, 512);
 
-  // grana dell'asfalto (aggregato chiaro/scuro)
-  for (let i = 0; i < 4200; i++) {
-    const v = (i * 2654435761) >>> 0;
-    const x = v % 512;
-    const y = (v >>> 9) % 512;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.07)' : i % 3 === 1 ? 'rgba(8,12,22,0.16)' : 'rgba(148,163,184,0.06)';
-    ctx.fillRect(x, y, 1 + (i % 2), 1 + (i % 3 === 0 ? 1 : 0));
+  for (let i = 0; i < 1800; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(10,15,28,0.12)';
+    ctx.fillRect((i * 73) % 512, (i * 139) % 512, 2, 3);
   }
 
-  // zone di usura: corsie scure dove passano le gomme + traiettoria ideale più lucida
-  for (const [cx, w] of [[150, 64], [362, 64]] as const) {
-    const g = ctx.createLinearGradient(cx - w, 0, cx + w, 0);
-    g.addColorStop(0, 'rgba(8,12,24,0)');
-    g.addColorStop(0.5, 'rgba(8,12,24,0.34)');
-    g.addColorStop(1, 'rgba(8,12,24,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(cx - w, 0, w * 2, 512);
-  }
-  const gl = ctx.createLinearGradient(196, 0, 316, 0);
-  gl.addColorStop(0, 'rgba(120,130,150,0)');
-  gl.addColorStop(0.5, 'rgba(120,130,150,0.10)');
-  gl.addColorStop(1, 'rgba(120,130,150,0)');
-  ctx.fillStyle = gl;
-  ctx.fillRect(196, 0, 120, 512);
+  const gLeft = ctx.createLinearGradient(110, 0, 210, 0);
+  gLeft.addColorStop(0, 'rgba(15,23,42,0)');
+  gLeft.addColorStop(0.5, 'rgba(15,23,42,0.28)');
+  gLeft.addColorStop(1, 'rgba(15,23,42,0)');
+  ctx.fillStyle = gLeft;
+  ctx.fillRect(110, 0, 100, 512);
 
-  // toppe di riparazione (variazioni di superficie)
-  const patches: [number, number, number, number, string][] = [
-    [88, 70, 70, 46, 'rgba(15,20,30,0.40)'],
-    [330, 210, 84, 38, 'rgba(60,66,80,0.34)'],
-    [120, 372, 58, 64, 'rgba(12,16,26,0.38)'],
-    [380, 452, 74, 40, 'rgba(70,76,92,0.30)'],
-  ];
-  for (const [px, py, pw, ph, col] of patches) {
-    ctx.fillStyle = col;
-    ctx.fillRect(px, py, pw, ph);
-    ctx.strokeStyle = 'rgba(0,0,0,0.28)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(px + 0.5, py + 0.5, pw, ph);
-  }
+  const gRight = ctx.createLinearGradient(300, 0, 400, 0);
+  gRight.addColorStop(0, 'rgba(15,23,42,0)');
+  gRight.addColorStop(0.5, 'rgba(15,23,42,0.28)');
+  gRight.addColorStop(1, 'rgba(15,23,42,0)');
+  ctx.fillStyle = gRight;
+  ctx.fillRect(300, 0, 100, 512);
 
-  // crepe sottili
-  ctx.strokeStyle = 'rgba(8,10,16,0.55)';
-  ctx.lineWidth = 1;
-  for (let c = 0; c < 9; c++) {
-    let cx = 70 + ((c * 97) % 380);
-    let cy = (c * 61) % 480;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    for (let k = 0; k < 6; k++) {
-      cx += ((k * 13 + c * 7) % 17) - 8;
-      cy += 9 + ((k * 5 + c) % 8);
-      ctx.lineTo(cx, cy);
-    }
-    ctx.stroke();
-  }
-
-  // macchie d'olio / gomma sulla linea di frenata
-  for (let o = 0; o < 6; o++) {
-    ctx.fillStyle = 'rgba(2,4,10,0.20)';
-    ctx.beginPath();
-    ctx.ellipse(170 + ((o * 71) % 180), 40 + o * 80, 12 + (o % 3) * 5, 22 + (o % 2) * 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // cordoli rosso/bianchi + banda esterna
   for (let y = 0; y < 512; y += 64) {
-    ctx.fillStyle = (y / 64) % 2 === 0 ? '#DC2626' : '#F8FAFC';
-    ctx.fillRect(0, y, 24, 64);
-    ctx.fillRect(488, y, 24, 64);
+    const col = (y / 64) % 2 === 0 ? '#DC2626' : '#F8FAFC';
+    ctx.fillStyle = col;
+    ctx.fillRect(0, y, 26, 64);
+    ctx.fillRect(486, y, 26, 64);
   }
-  ctx.fillStyle = 'rgba(0,0,0,0.25)';
-  ctx.fillRect(24, 0, 3, 512);
-  ctx.fillRect(485, 0, 3, 512);
 
-  // linee di bordo continue (doppie) e centrale tratteggiata
-  ctx.fillStyle = '#F1F5F9';
-  ctx.fillRect(30, 0, 7, 512);
-  ctx.fillRect(41, 0, 2, 512);
-  ctx.fillRect(469, 0, 2, 512);
-  ctx.fillRect(475, 0, 7, 512);
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.85)';
-  for (let y = 14; y < 512; y += 128) {
-    ctx.fillRect(251, y, 9, 72);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(28, 0, 8, 512);
+  ctx.fillRect(476, 0, 8, 512);
+
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
+  for (let y = 18; y < 512; y += 128) {
+    ctx.fillRect(251, y, 10, 68);
   }
 
   tex.wrapU = 1;
   tex.wrapV = 1;
+  tex.update();
+  return tex;
+}
+
+function makeRingAsphaltTexture(scene: Scene): DynamicTexture {
+  const tex = new DynamicTexture('circuit_road_tex', { width: 512, height: 512 }, scene, true);
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  let seed = 913;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  // base asfalto + variazioni di tonalita' (rattoppi)
+  ctx.fillStyle = '#2B313C';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 9; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.07)';
+    ctx.fillRect(40 + rnd() * 380, rnd() * 500, 40 + rnd() * 120, 30 + rnd() * 90);
+  }
+  // grana fine (aggregati)
+  for (let i = 0; i < 5200; i++) {
+    const k = rnd();
+    ctx.fillStyle = k < 0.45 ? 'rgba(255,255,255,0.07)' : k < 0.9 ? 'rgba(8,10,18,0.16)' : 'rgba(160,170,185,0.13)';
+    ctx.fillRect(rnd() * 512, rnd() * 512, 1 + (k > 0.9 ? 1 : 0), 1 + (k < 0.2 ? 1 : 0));
+  }
+  // tracce di gomma lungo la traiettoria ideale
+  for (const cx of [150, 205, 307, 362]) {
+    const g = ctx.createLinearGradient(cx - 24, 0, cx + 24, 0);
+    g.addColorStop(0, 'rgba(8,10,16,0)');
+    g.addColorStop(0.5, 'rgba(8,10,16,0.30)');
+    g.addColorStop(1, 'rgba(8,10,16,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - 24, 0, 48, 512);
+  }
+  // crepe e giunti di stesa
+  ctx.strokeStyle = 'rgba(5,7,12,0.42)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 7; i++) {
+    let x = 60 + rnd() * 390;
+    let y = rnd() * 512;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    for (let j = 0; j < 7; j++) {
+      x += (rnd() - 0.5) * 14;
+      y += 8 + rnd() * 16;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.20)';
+  ctx.fillRect(255, 0, 2, 512);
+  ctx.fillRect(130, 0, 1, 512);
+  ctx.fillRect(381, 0, 1, 512);
+
+  // cordoli rosso/bianco con bordo
+  for (let y = 0; y < 512; y += 64) {
+    const red = (y / 64) % 2 === 0;
+    ctx.fillStyle = red ? '#D61F26' : '#F4F6F8';
+    ctx.fillRect(0, y, 24, 64);
+    ctx.fillRect(488, y, 24, 64);
+    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    ctx.fillRect(0, y, 3, 64);
+    ctx.fillRect(509, y, 3, 64);
+  }
+  // linee di margine continue
+  ctx.fillStyle = '#F4F6F8';
+  ctx.fillRect(28, 0, 7, 512);
+  ctx.fillRect(477, 0, 7, 512);
+  // linea centrale e corsie tratteggiate
+  ctx.fillStyle = 'rgba(244, 246, 248, 0.88)';
+  for (let y = 14; y < 512; y += 128) ctx.fillRect(252, y, 8, 72);
+  ctx.fillStyle = 'rgba(244, 246, 248, 0.55)';
+  for (let y = 46; y < 512; y += 128) {
+    ctx.fillRect(139, y, 4, 40);
+    ctx.fillRect(369, y, 4, 40);
+  }
+  // sbiaditura delle strisce
+  for (let i = 0; i < 700; i++) {
+    ctx.fillStyle = 'rgba(43,49,60,0.35)';
+    ctx.fillRect(rnd() * 512, rnd() * 512, 1 + rnd() * 2, 1);
+  }
+
+  tex.wrapU = 1;
+  tex.wrapV = 1;
+  tex.anisotropicFilteringLevel = 4;
   tex.update();
   return tex;
 }
@@ -751,6 +970,228 @@ function makeSplashRippleTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
+function drawOrganicSplatPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  baseR: number,
+  seed: number,
+  spikiness: number,
+  steps = 72,
+): void {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const lobe1 = Math.sin(a * 2 + seed * 1.3) * 0.14;
+    const lobe2 = Math.cos(a * 3 - seed * 2.1) * 0.12;
+    const lobe3 = Math.sin(a * 5 + seed * 0.7) * 0.075;
+    const lobe4 = Math.cos(a * 7 + seed * 3.4) * spikiness;
+    const lobe5 = Math.sin(a * 11 - seed * 1.9) * (spikiness * 0.55);
+    const r = baseR * (0.86 + lobe1 + lobe2 + lobe3 + lobe4 + lobe5);
+    pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+  }
+  ctx.beginPath();
+  for (let i = 0; i < steps; i++) {
+    const p0 = pts[i];
+    const p1 = pts[(i + 1) % steps];
+    const mx = (p0.x + p1.x) * 0.5;
+    const my = (p0.y + p1.y) * 0.5;
+    if (i === 0) {
+      const prev = pts[steps - 1];
+      ctx.moveTo((prev.x + p0.x) * 0.5, (prev.y + p0.y) * 0.5);
+    }
+    ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
+  }
+  ctx.closePath();
+}
+
+function makeOilSlickTexture(scene: Scene): DynamicTexture {
+  const tex = new DynamicTexture('circuit_oil_decal_tex', { width: 512, height: 512 }, scene, false);
+  tex.hasAlpha = true;
+  tex.wrapU = 0;
+  tex.wrapV = 0;
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, 512, 512);
+
+  // Soft outer wet oil seep halos (Safari/WebView safe without ctx.filter)
+  for (const [rad, alpha] of [
+    [182, 0.22],
+    [175, 0.36],
+  ] as const) {
+    drawOrganicSplatPath(ctx, 256, 256, rad, 1.7, 0.045, 72);
+    ctx.fillStyle = `rgba(8, 12, 20, ${alpha})`;
+    ctx.fill();
+  }
+
+  // Main glossy black oil puddle + satellite splatter drops
+  ctx.save();
+  drawOrganicSplatPath(ctx, 256, 256, 168, 1.7, 0.045, 72);
+  const droplets = [
+    { x: 422, y: 188, rx: 22, ry: 13, rot: 0.45 },
+    { x: 446, y: 214, rx: 10, ry: 8, rot: -0.2 },
+    { x: 104, y: 162, rx: 25, ry: 15, rot: -0.6 },
+    { x: 82, y: 196, rx: 11, ry: 9, rot: 0.2 },
+    { x: 348, y: 418, rx: 28, ry: 14, rot: 0.9 },
+    { x: 382, y: 438, rx: 11, ry: 8, rot: 0.4 },
+    { x: 146, y: 392, rx: 20, ry: 12, rot: -0.8 },
+    { x: 248, y: 74, rx: 18, ry: 11, rot: 0.15 },
+    { x: 288, y: 66, rx: 8, ry: 7, rot: 0 },
+    { x: 92, y: 306, rx: 15, ry: 10, rot: 0.5 },
+    { x: 414, y: 326, rx: 16, ry: 11, rot: -0.4 },
+  ];
+  for (const d of droplets) {
+    ctx.moveTo(d.x + d.rx, d.y);
+    ctx.ellipse(d.x, d.y, d.rx, d.ry, d.rot, 0, Math.PI * 2);
+  }
+
+  const baseGrad = ctx.createRadialGradient(246, 242, 22, 256, 256, 185);
+  baseGrad.addColorStop(0, 'rgba(6, 9, 15, 0.98)');
+  baseGrad.addColorStop(0.65, 'rgba(11, 17, 29, 0.94)');
+  baseGrad.addColorStop(0.92, 'rgba(17, 24, 39, 0.84)');
+  baseGrad.addColorStop(1, 'rgba(15, 23, 42, 0.65)');
+  ctx.fillStyle = baseGrad;
+  ctx.fill();
+
+  // Clip iridescence & glossy specular reflections inside the oil stain silhouette
+  ctx.clip();
+
+  const sheenBands = [
+    { x: 220, y: 224, r0: 14, r1: 148, c0: 'rgba(14, 165, 233, 0.34)', c1: 'rgba(139, 92, 246, 0.24)' },
+    { x: 304, y: 288, r0: 10, r1: 125, c0: 'rgba(20, 184, 166, 0.30)', c1: 'rgba(217, 70, 239, 0.20)' },
+    { x: 262, y: 196, r0: 8, r1: 96, c0: 'rgba(234, 179, 8, 0.22)', c1: 'rgba(56, 189, 248, 0.20)' },
+  ];
+  for (const sb of sheenBands) {
+    const sg = ctx.createRadialGradient(sb.x, sb.y, sb.r0, sb.x, sb.y, sb.r1);
+    sg.addColorStop(0, sb.c0);
+    sg.addColorStop(0.55, sb.c1);
+    sg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, 0, 512, 512);
+  }
+
+  // Glossy liquid meniscus specular glints
+  ctx.strokeStyle = 'rgba(224, 242, 254, 0.56)';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(238, 244, 114, Math.PI * 1.12, Math.PI * 1.62);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.arc(240, 244, 72, Math.PI * 1.18, Math.PI * 1.54);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(240, 249, 255, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(204, 198, 22, 9, -0.52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  tex.update();
+  return tex;
+}
+
+function makeMudTrapTexture(scene: Scene): DynamicTexture {
+  const tex = new DynamicTexture('circuit_mud_decal_tex', { width: 512, height: 512 }, scene, false);
+  tex.hasAlpha = true;
+  tex.wrapU = 0;
+  tex.wrapV = 0;
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, 512, 512);
+
+  // Damp earthy soak halos around mud splash
+  for (const [rad, alpha] of [
+    [188, 0.22],
+    [180, 0.40],
+  ] as const) {
+    drawOrganicSplatPath(ctx, 256, 256, rad, 4.3, 0.085, 84);
+    ctx.fillStyle = `rgba(78, 44, 20, ${alpha})`;
+    ctx.fill();
+  }
+
+  // Main irregular mud puddle + splash fingers + scattered mud droplets
+  ctx.save();
+  drawOrganicSplatPath(ctx, 256, 256, 174, 4.3, 0.085, 84);
+
+  const splatters = [
+    { x: 432, y: 174, rx: 20, ry: 11, rot: -0.35 },
+    { x: 454, y: 206, rx: 10, ry: 7, rot: 0.25 },
+    { x: 416, y: 344, rx: 24, ry: 13, rot: 0.62 },
+    { x: 444, y: 372, rx: 11, ry: 8, rot: 0.4 },
+    { x: 96, y: 146, rx: 22, ry: 12, rot: 0.55 },
+    { x: 74, y: 184, rx: 12, ry: 8, rot: -0.2 },
+    { x: 88, y: 334, rx: 26, ry: 14, rot: -0.5 },
+    { x: 64, y: 368, rx: 10, ry: 7, rot: 0.1 },
+    { x: 206, y: 74, rx: 18, ry: 10, rot: 0.25 },
+    { x: 318, y: 428, rx: 21, ry: 11, rot: -0.3 },
+    { x: 274, y: 448, rx: 9, ry: 7, rot: 0.1 },
+    { x: 162, y: 418, rx: 15, ry: 9, rot: 0.7 },
+    { x: 346, y: 88, rx: 16, ry: 9, rot: -0.6 },
+  ];
+  for (const sp of splatters) {
+    ctx.moveTo(sp.x + sp.rx, sp.y);
+    ctx.ellipse(sp.x, sp.y, sp.rx, sp.ry, sp.rot, 0, Math.PI * 2);
+  }
+
+  const mudGrad = ctx.createRadialGradient(248, 248, 26, 256, 256, 192);
+  mudGrad.addColorStop(0, '#3B1E0B');
+  mudGrad.addColorStop(0.55, '#593216');
+  mudGrad.addColorStop(0.84, '#72421F');
+  mudGrad.addColorStop(1, 'rgba(107, 62, 28, 0.85)');
+  ctx.fillStyle = mudGrad;
+  ctx.fill();
+
+  ctx.clip();
+
+  // Thick organic clay/sediment variations inside the puddle
+  for (let i = 0; i < 48; i++) {
+    const a = ((i * 137.5) % 360) * (Math.PI / 180);
+    const dist = (i * 29) % 135;
+    const px = 256 + Math.cos(a) * dist;
+    const py = 256 + Math.sin(a) * dist;
+    const rx = 14 + ((i * 19) % 28);
+    const ry = 8 + ((i * 11) % 18);
+    ctx.fillStyle =
+      i % 3 === 0
+        ? 'rgba(42, 20, 7, 0.42)'
+        : i % 3 === 1
+          ? 'rgba(128, 79, 41, 0.34)'
+          : 'rgba(154, 102, 58, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(px, py, rx, ry, (i * 0.7) % Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle wet mud surface highlights & small mud clod specks
+  ctx.strokeStyle = 'rgba(214, 178, 140, 0.28)';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(244, 246, 92, Math.PI * 1.05, Math.PI * 1.48);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(232, 206, 178, 0.24)';
+  ctx.beginPath();
+  ctx.ellipse(216, 208, 26, 11, -0.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < 64; i++) {
+    const gx = 96 + ((i * 83) % 320);
+    const gy = 96 + ((i * 127) % 320);
+    const r = 1.6 + (i % 4) * 1.1;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(32, 15, 5, 0.55)' : 'rgba(166, 120, 78, 0.38)';
+    ctx.beginPath();
+    ctx.arc(gx, gy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  tex.update();
+  return tex;
+}
+
 function buildCrossedRainCard(name: string, width: number, height: number, scene: Scene): Mesh {
   const p1 = MeshBuilder.CreatePlane(
     `${name}_a`,
@@ -782,14 +1223,20 @@ interface PickupVisual {
 
 interface ProjectileVisual {
   root: TransformNode;
+  body: Mesh;
+  nose: Mesh;
+  fins: Mesh[];
   flame: Mesh;
   ring: Mesh;
 }
 
 interface BombVisual {
   root: TransformNode;
+  bombGroup: TransformNode;
   beacon: Mesh;
-  ring: Mesh;
+  bombRing: Mesh;
+  oilGroup: TransformNode;
+  mudGroup: TransformNode;
 }
 
 interface LightningVisual {
@@ -800,6 +1247,7 @@ interface LightningVisual {
 
 interface ShockwaveVisual {
   torus: Mesh;
+  innerRing: Mesh;
   disc: Mesh;
 }
 
@@ -825,13 +1273,39 @@ interface FinishSmokePlume {
 
 const POWERUP_KINDS: CarPowerupKind[] = [
   'homing_missile',
+  'triple_missile',
+  'leader_missile',
   'bomb',
+  'oil_slick',
+  'mud_trap',
   'lightning',
   'turbo',
   'shockwave',
   'wrench',
   'shield',
 ];
+
+function createFrameBudget(
+  budgetMs = 5,
+  isCancelled?: () => boolean,
+): () => Promise<boolean> {
+  let sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  return async () => {
+    if (isCancelled?.()) return true;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - sliceStart >= budgetMs) {
+      await new Promise<void>((resolve) => {
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => resolve());
+        } else {
+          setTimeout(resolve, 0);
+        }
+      });
+      sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
+    return Boolean(isCancelled?.());
+  };
+}
 
 export class BabylonCircuitWorldBuilder {
   private meshes: Mesh[] = [];
@@ -861,11 +1335,16 @@ export class BabylonCircuitWorldBuilder {
   private pickupRingMats: Partial<Record<CarPowerupKind, StandardMaterial>> = {};
   private pickupBodyMats: Record<string, StandardMaterial> = {};
   private homingMat: StandardMaterial | null = null;
+  private straightRocketMat: StandardMaterial | null = null;
+  private leaderMissileMat: StandardMaterial | null = null;
+  private leaderGoldMat: StandardMaterial | null = null;
   private rocketFinMat: StandardMaterial | null = null;
   private rocketFlameMat: StandardMaterial | null = null;
   private bombBodyMat: StandardMaterial | null = null;
   private bombFuseMat: StandardMaterial | null = null;
   private bombBeaconMat: StandardMaterial | null = null;
+  private oilPoolMat: StandardMaterial | null = null;
+  private mudPoolMat: StandardMaterial | null = null;
   private warnMat: StandardMaterial | null = null;
   private warnRingMat: StandardMaterial | null = null;
   private boltMat: StandardMaterial | null = null;
@@ -910,17 +1389,26 @@ export class BabylonCircuitWorldBuilder {
   private windParticleCount = 0;
   private windSeeds: Float32Array | null = null;
 
-  public buildCircuitWorld(
+  public async buildCircuitWorldAsync(
     scene: Scene,
     quality: GraphicsQuality,
     isSoftwareGl: boolean,
     _shadowGen?: ShadowGenerator | null,
-    envOptions?: { weather?: CircuitWeather; timeOfDay?: CircuitTimeOfDay },
-  ): void {
+    envOptions?: {
+      weather?: CircuitWeather;
+      timeOfDay?: CircuitTimeOfDay;
+      budgetMs?: number;
+      isCancelled?: () => boolean;
+      onProgress?: (pct: number) => void;
+    },
+  ): Promise<void> {
     this.dispose(scene);
     this.sceneRef = scene;
     const weather: CircuitWeather = envOptions?.weather ?? 'sunny';
     const timeOfDay: CircuitTimeOfDay = envOptions?.timeOfDay ?? 'day';
+    const isCancelled = envOptions?.isCancelled;
+    const onProgress = envOptions?.onProgress;
+    const checkpoint = createFrameBudget(envOptions?.budgetMs ?? 5, () => Boolean(isCancelled?.() || scene.isDisposed));
     this.activeWeather = weather;
     this.activeTimeOfDay = timeOfDay;
     this.stormFlashStrength = 0;
@@ -1062,21 +1550,34 @@ export class BabylonCircuitWorldBuilder {
     }
 
     const isWet = weather === 'rain' || weather === 'storm';
+    const isRing = CIRCUIT_TRACK_ID === 'ring';
+    const lakeCx = 315;
+    const lakeCz = -75;
     const isDimLights = timeOfDay === 'night' || timeOfDay === 'sunset' || weather === 'storm' || weather === 'foggy';
 
     // 1. Lush Procedural Meadow Terrain covering the expanded 6,000m Grand Prix complex
     const grassTex = makeTerrainTexture(scene);
-    grassTex.uScale = 86;
-    grassTex.vScale = 86;
+    grassTex.uScale = isRing ? SCENERY_GROUND_SIZE / 33 : 86;
+    grassTex.vScale = isRing ? SCENERY_GROUND_SIZE / 33 : 86;
+    this.textures.push(grassTex);
+    if (await checkpoint()) return;
+
     const gravelTex = makeGravelVergeTexture(scene);
-    const roadTex = makeAsphaltTexture(scene);
+    this.textures.push(gravelTex);
+    const roadTex = isRing ? makeRingAsphaltTexture(scene) : makeAsphaltTexture(scene);
+    this.textures.push(roadTex);
+    if (await checkpoint()) return;
+
     const mudTex = makeMudTexture(scene);
+    this.textures.push(mudTex);
     const railTex = makeGuardrailTexture(scene);
     const finishTex = makeCheckeredFinishTexture(scene);
     const boostTex = makeBoostPadTexture(scene);
     this.boostTexRef = boostTex;
     const rampTex = makeRampTexture(scene);
-    this.textures.push(grassTex, gravelTex, roadTex, mudTex, railTex, finishTex, boostTex, rampTex);
+    this.textures.push(railTex, finishTex, boostTex, rampTex);
+    onProgress?.(23);
+    if (await checkpoint()) return;
 
     const groundMat = makeSurfaceMat('circuit_grass_m', {
       tex: grassTex,
@@ -1084,8 +1585,13 @@ export class BabylonCircuitWorldBuilder {
       roughness: isWet ? 0.44 : 0.94,
     });
 
-    const ground = MeshBuilder.CreateGround('circuit_ground', { width: 2850, height: 2850 }, scene);
-    ground.position.set(220, -1.8, 45);
+    const ground = MeshBuilder.CreateGround(
+      'circuit_ground',
+      isRing ? { width: SCENERY_GROUND_SIZE, height: SCENERY_GROUND_SIZE } : { width: 2850, height: 2850 },
+      scene,
+    );
+    if (isRing) ground.position.set(SCENERY_GROUND_CX, SCENERY_GROUND_Y, SCENERY_GROUND_CZ);
+    else ground.position.set(220, -1.8, 45);
     ground.material = groundMat;
     ground.receiveShadows = quality !== 'low';
     ground.isPickable = false;
@@ -1151,21 +1657,56 @@ export class BabylonCircuitWorldBuilder {
     };
 
     // Main loop road & deck
-    const vergeMesh = buildRibbonRoadMesh('circuit_verge', CIRCUIT_SAMPLES, true, 3.2, -0.05, 0.08, scene);
-    vergeMesh.material = vergeMat;
-    vergeMesh.receiveShadows = quality !== 'low';
-    vergeMesh.freezeWorldMatrix();
-    this.meshes.push(vergeMesh);
+    const vergeL = buildVergeSideRibbon('circuit_verge_l', CIRCUIT_SAMPLES, true, false, -1, 3.2, -0.05, 0.08, scene);
+    const vergeR = buildVergeSideRibbon('circuit_verge_r', CIRCUIT_SAMPLES, true, false, 1, 3.2, -0.05, 0.08, scene);
+    for (const vm of [vergeL, vergeR]) {
+      vm.material = vergeMat;
+      vm.receiveShadows = quality !== 'low';
+      vm.freezeWorldMatrix();
+      this.meshes.push(vm);
+    }
 
-    const skirtL = buildDeckSkirtRibbon('circuit_skirt_l', CIRCUIT_SAMPLES, true, -1, 0.82, 2.2, scene);
-    const skirtR = buildDeckSkirtRibbon('circuit_skirt_r', CIRCUIT_SAMPLES, true, 1, 0.82, 2.2, scene);
-    skirtL.material = concreteMat;
-    skirtR.material = concreteMat;
-    skirtL.freezeWorldMatrix();
-    skirtR.freezeWorldMatrix();
-    this.meshes.push(skirtL, skirtR);
+    const shouldSkipSkirt = (isShortcut: boolean, samples: TrackSample[], side: -1 | 1, offset: number) => (idx: number): boolean => {
+      if (isForkJunctionOpen(isShortcut, idx, side)) return true;
+      const s = samples[idx];
+      const wx = s.pos.x + s.right.x * side * (s.halfWidth + offset);
+      const wz = s.pos.z + s.right.z * side * (s.halfWidth + offset);
+      return getOtherRoadEdgeSurface(isShortcut, wx, wz).clear < 0.75;
+    };
 
-    const mainRoad = buildRibbonRoadMesh('circuit_main_road', CIRCUIT_SAMPLES, true, 0.35, 0, 0.07, scene);
+    const skirtL = buildDeckSkirtRibbon(
+      'circuit_skirt_l',
+      CIRCUIT_SAMPLES,
+      true,
+      -1,
+      0.82,
+      2.2,
+      scene,
+      shouldSkipSkirt(false, CIRCUIT_SAMPLES, -1, 0.82),
+    );
+    const skirtR = buildDeckSkirtRibbon(
+      'circuit_skirt_r',
+      CIRCUIT_SAMPLES,
+      true,
+      1,
+      0.82,
+      2.2,
+      scene,
+      shouldSkipSkirt(false, CIRCUIT_SAMPLES, 1, 0.82),
+    );
+    if (isRing) {
+      // terrapieni erbosi (buildCircuitScenery) sostituiscono le fiancate in cemento
+      skirtL.dispose();
+      skirtR.dispose();
+    } else {
+      skirtL.material = concreteMat;
+      skirtR.material = concreteMat;
+      skirtL.freezeWorldMatrix();
+      skirtR.freezeWorldMatrix();
+      this.meshes.push(skirtL, skirtR);
+    }
+
+    const mainRoad = buildRibbonRoadMesh('circuit_main_road', CIRCUIT_SAMPLES, true, 0.35, 0, 0.07, scene, false);
     mainRoad.material = roadMat;
     mainRoad.receiveShadows = quality !== 'low';
     mainRoad.freezeWorldMatrix();
@@ -1194,23 +1735,45 @@ export class BabylonCircuitWorldBuilder {
     railL.freezeWorldMatrix();
     railR.freezeWorldMatrix();
     this.meshes.push(railL, railR);
+    if (await checkpoint()) return;
 
     // Alternate Canyon & Mud road + open-ended guardrails
-    const altVerge = buildRibbonRoadMesh('circuit_alt_verge', CIRCUIT_ALT_SAMPLES, false, 3.0, -0.055, 0.08, scene);
-    altVerge.material = vergeMat;
-    altVerge.receiveShadows = quality !== 'low';
-    altVerge.freezeWorldMatrix();
-    this.meshes.push(altVerge);
+    const altVergeL = buildVergeSideRibbon('circuit_alt_verge_l', CIRCUIT_ALT_SAMPLES, false, true, -1, 3.0, -0.055, 0.08, scene);
+    const altVergeR = buildVergeSideRibbon('circuit_alt_verge_r', CIRCUIT_ALT_SAMPLES, false, true, 1, 3.0, -0.055, 0.08, scene);
+    for (const vm of [altVergeL, altVergeR]) {
+      vm.material = vergeMat;
+      vm.receiveShadows = quality !== 'low';
+      vm.freezeWorldMatrix();
+      this.meshes.push(vm);
+    }
 
-    const altSkirtL = buildDeckSkirtRibbon('circuit_alt_skirt_l', CIRCUIT_ALT_SAMPLES, false, -1, 0.78, 2.2, scene);
-    const altSkirtR = buildDeckSkirtRibbon('circuit_alt_skirt_r', CIRCUIT_ALT_SAMPLES, false, 1, 0.78, 2.2, scene);
+    const altSkirtL = buildDeckSkirtRibbon(
+      'circuit_alt_skirt_l',
+      CIRCUIT_ALT_SAMPLES,
+      false,
+      -1,
+      0.78,
+      2.2,
+      scene,
+      shouldSkipSkirt(true, CIRCUIT_ALT_SAMPLES, -1, 0.78),
+    );
+    const altSkirtR = buildDeckSkirtRibbon(
+      'circuit_alt_skirt_r',
+      CIRCUIT_ALT_SAMPLES,
+      false,
+      1,
+      0.78,
+      2.2,
+      scene,
+      shouldSkipSkirt(true, CIRCUIT_ALT_SAMPLES, 1, 0.78),
+    );
     altSkirtL.material = concreteMat;
     altSkirtR.material = concreteMat;
     altSkirtL.freezeWorldMatrix();
     altSkirtR.freezeWorldMatrix();
     this.meshes.push(altSkirtL, altSkirtR);
 
-    const altRoad = buildRibbonRoadMesh('circuit_alt_road', CIRCUIT_ALT_SAMPLES, false, 0.35, 0.004, 0.07, scene);
+    const altRoad = buildRibbonRoadMesh('circuit_alt_road', CIRCUIT_ALT_SAMPLES, false, 0.35, 0.004, 0.07, scene, true);
     altRoad.material = roadMat;
     altRoad.receiveShadows = quality !== 'low';
     altRoad.freezeWorldMatrix();
@@ -1240,6 +1803,14 @@ export class BabylonCircuitWorldBuilder {
     altRailR.freezeWorldMatrix();
     this.meshes.push(altRailL, altRailR);
 
+    const forkConnectorRail = buildGuardrailForkConnectors(1.05, scene);
+    if (forkConnectorRail) {
+      forkConnectorRail.material = railMat;
+      forkConnectorRail.freezeWorldMatrix();
+      this.meshes.push(forkConnectorRail);
+    }
+    if (await checkpoint()) return;
+
     // Render Muddy Road Zones ("strada fangosa") on main & alternate branches
     const mudStakes: Mesh[] = [];
     const mudWoodMat = makeSurfaceMat('circuit_mud_wood_m', { hex: '#78350F', metallic: 0.05, roughness: 0.88 });
@@ -1255,14 +1826,12 @@ export class BabylonCircuitWorldBuilder {
         for (let i = zone.startIdx; i <= zone.endIdx; i += 6) {
           const s = spline[i];
           for (const latR of [zone.minLatRatio, zone.maxLatRatio]) {
-            const side: -1 | 1 = latR >= 0 ? 1 : -1;
-            if (isForkJunctionOpen(zone.onAlt, i, side)) continue;
             const stake = MeshBuilder.CreateCylinder(
               `mud_stake_${zone.id}_${i}_${latR}`,
               { height: 0.9, diameter: 0.24, tessellation: 6 },
               scene,
             );
-            const off = side * (s.halfWidth + 0.72);
+            const off = s.halfWidth * latR;
             stake.position.set(s.pos.x + s.right.x * off, s.pos.y + 0.42, s.pos.z + s.right.z * off);
             stake.material = mudWoodMat;
             mudStakes.push(stake);
@@ -1279,7 +1848,7 @@ export class BabylonCircuitWorldBuilder {
     for (let i = 0; i < CIRCUIT_SAMPLES.length; i += 6) {
       const s = CIRCUIT_SAMPLES[i];
       const sec = Math.min(SECTOR_COUNT - 1, Math.floor((i / CIRCUIT_SAMPLES.length) * SECTOR_COUNT));
-      if (s.pos.y > 0.75 && i % 12 === 0) {
+      if (!isRing && s.pos.y > 0.75 && i % 12 === 0) {
         const pierHeight = s.pos.y + 2.2;
         for (const sx of [-1, 1]) {
           const pier = MeshBuilder.CreateCylinder(
@@ -1327,9 +1896,10 @@ export class BabylonCircuitWorldBuilder {
       }
     }
     if (quality !== 'low') {
-      for (let i = 6; i < CIRCUIT_ALT_SAMPLES.length - 6; i += 6) {
+      for (let i = 0; i < CIRCUIT_ALT_SAMPLES.length; i += 4) {
         const s = CIRCUIT_ALT_SAMPLES[i];
         for (const sx of [-1, 1] as const) {
+          if (isForkJunctionOpen(true, i, sx)) continue;
           const post = MeshBuilder.CreateBox(
             `alt_rail_post_${i}_${sx}`,
             { width: 0.22, height: 1.25, depth: 0.22 },
@@ -1350,7 +1920,9 @@ export class BabylonCircuitWorldBuilder {
     for (let sec = 0; sec < SECTOR_COUNT; sec++) {
       mergeChunk(`viaduct_sec_${sec}`, pierSectors[sec], structLodDist);
       mergeChunk(`rail_posts_sec_${sec}`, postSectors[sec], propLodDist);
+      if (await checkpoint()) return;
     }
+    onProgress?.(28);
 
     // 3. Checkered Start/Finish Line + Starting Grid + Gantry Sign
     const finishSample = CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX];
@@ -1502,12 +2074,13 @@ export class BabylonCircuitWorldBuilder {
       this.finishFlashBeams.push(beam);
     }
 
+    if (!isRing) {
     // 4. Sponsor Arches & Fork Choice Gantry
     const sponsorDefs = [
-      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.145), title: 'VIADOTTO TURBO', color: '#38BDF8' },
+      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.19), title: 'VIADOTTO TURBO', color: '#38BDF8' },
       { idx: Math.max(0, CIRCUIT_ALT_SPLIT_MAIN_IDX - 5), title: '< CANYON FANGO | PISTA EST >', color: '#F59E0B' },
-      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.45), title: 'SETTORE NITRO', color: '#F97316' },
-      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.745), title: 'ALPI APEX GP', color: '#22C55E' },
+      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.49), title: 'SETTORE NITRO', color: '#F97316' },
+      { idx: Math.floor(CIRCUIT_SAMPLES.length * 0.77), title: 'ALPI APEX GP', color: '#22C55E' },
     ];
     for (const sp of sponsorDefs) {
       const s = CIRCUIT_SAMPLES[sp.idx % CIRCUIT_SAMPLES.length];
@@ -1562,6 +2135,7 @@ export class BabylonCircuitWorldBuilder {
         q.parent = arch;
         this.meshes.push(q);
       }
+      if (await checkpoint()) return;
     }
 
     // Tunnel Aero Truss Arches over East Approach
@@ -1573,7 +2147,7 @@ export class BabylonCircuitWorldBuilder {
     this.mats.push(tunnelGlowMat);
     const tunnelFrames: Mesh[] = [];
     const tunnelStrips: Mesh[] = [];
-    for (const frac of [0.700, 0.712, 0.724]) {
+    for (const frac of [0.285, 0.30, 0.315]) {
       const s = CIRCUIT_SAMPLES[Math.floor(frac * CIRCUIT_SAMPLES.length) % CIRCUIT_SAMPLES.length];
       const yaw = Math.atan2(s.dir.x, s.dir.z);
       const tNode = new TransformNode(`tunnel_${frac}`, scene);
@@ -1724,41 +2298,23 @@ export class BabylonCircuitWorldBuilder {
 
     buildGrandstandAt(28, -1.8, -32, 0, 'main_1');
     buildGrandstandAt(28, -1.8, 18, 0, 'main_2');
-    // Tribune lungo il nuovo tracciato: fuori curva, rivolte verso la pista
-    const standSpots: [number, number, string][] = [
-      [0.13, 1, 'viaduct_climb'],
-      [0.30, 1, 'east_sweeper'],
-      [0.41, 1, 'coast_s'],
-      [0.64, 1, 'u_hairpin'],
-      [0.83, 1, 'alpine_hairpin'],
-      [0.955, -1, 'final_parabolica'],
-    ];
-    for (const [fr, side, tag] of standSpots) {
-      const ss = CIRCUIT_SAMPLES[Math.floor(fr * CIRCUIT_SAMPLES.length) % CIRCUIT_SAMPLES.length];
-      const off = ss.halfWidth + 17;
-      const sx = ss.pos.x + ss.right.x * side * off;
-      const sz = ss.pos.z + ss.right.z * side * off;
-      // asse locale +x deve puntare lontano dalla pista (verso l'esterno)
-      const ox = ss.right.x * side;
-      const oz = ss.right.z * side;
-      buildGrandstandAt(sx, -1.8, sz, Math.atan2(-oz, ox), tag);
-    }
+    buildGrandstandAt(990, -1.8, 240, 0, 'east_stadium');
+    buildGrandstandAt(785, -1.8, 590, -Math.PI * 0.25, 'southeast_1');
+    buildGrandstandAt(-235, -1.8, 625, Math.PI * 0.65, 'alpine_1');
+    buildGrandstandAt(-460, -1.8, 15, Math.PI * 0.9, 'west_hairpin');
+    buildGrandstandAt(420, -1.8, -625, -Math.PI * 0.5, 'north_viaduct');
 
     // Stadium floodlight towers
     const floodSpots: [number, number, number][] = [
       [26, -120, -Math.PI * 0.5],
       [-26, -120, Math.PI * 0.5],
       [26, 95, -Math.PI * 0.5],
+      [420, -548, 0],
+      [862, -245, -Math.PI * 0.5],
+      [982, 245, -Math.PI * 0.5],
+      [295, 650, Math.PI],
+      [-448, 15, Math.PI * 0.5],
     ];
-    for (const fr of [0.15, 0.36, 0.43, 0.62, 0.84, 0.95]) {
-      const fs = CIRCUIT_SAMPLES[Math.floor(fr * CIRCUIT_SAMPLES.length) % CIRCUIT_SAMPLES.length];
-      const fo = fs.halfWidth + 9;
-      floodSpots.push([
-        fs.pos.x + fs.right.x * fo,
-        fs.pos.z + fs.right.z * fo,
-        Math.atan2(-fs.right.x, -fs.right.z),
-      ]);
-    }
     const floodPoles: Mesh[] = [];
     const floodLamps: Mesh[] = [];
     floodSpots.forEach(([fx, fz, fRot], fi) => {
@@ -1810,8 +2366,6 @@ export class BabylonCircuitWorldBuilder {
     });
 
     // Main central infield alpine lake (centered cleanly in open center-right meadow)
-    const lakeCx = 290;
-    const lakeCz = 120;
     const shoreDisc = MeshBuilder.CreateDisc('lake_shore', { radius: 102, tessellation: isLow ? 20 : 32 }, scene);
     shoreDisc.rotation.x = Math.PI / 2;
     shoreDisc.scaling.set(1.2, 0.95, 1);
@@ -1829,17 +2383,17 @@ export class BabylonCircuitWorldBuilder {
     this.meshes.push(lakeWater);
 
     // Alpine river flowing underneath the elevated northern viaduct (around x=415, z=-585) into the lake
-    const riverStrip = MeshBuilder.CreateBox('alpine_river', { width: 30, height: 0.14, depth: 650 }, scene);
-    riverStrip.position.set(318, -1.68, -283);
-    riverStrip.rotation.y = -0.062;
+    const riverStrip = MeshBuilder.CreateBox('alpine_river', { width: 36, height: 0.14, depth: 560 }, scene);
+    riverStrip.position.set(362, -1.68, -345);
+    riverStrip.rotation.y = -0.17;
     riverStrip.material = waterMat;
     riverStrip.freezeWorldMatrix();
     this.meshes.push(riverStrip);
 
-    if (isClearOfTrack(188, 128, 18)) {
+    if (isClearOfTrack(222, -25, 18)) {
       const dock = MeshBuilder.CreateBox('lake_dock', { width: 4.8, height: 0.35, depth: 20 }, scene);
-      dock.position.set(176, -1.35, 128);
-      dock.rotation.y = Math.PI * 0.5;
+      dock.position.set(222, -1.35, -25);
+      dock.rotation.y = Math.PI * 0.28;
       dock.material = dockMat;
       dock.addLODLevel(propLodDist, null);
       dock.freezeWorldMatrix();
@@ -1851,8 +2405,8 @@ export class BabylonCircuitWorldBuilder {
       const sailWhiteMat = makeSurfaceMat('boat_sail_m', { hex: '#F8FAFC', metallic: 0.05, roughness: 0.65 });
       const boatHullMat = makeSurfaceMat('boat_hull_m', { hex: '#EF4444', metallic: 0.18, roughness: 0.5 });
       [
-        [268, 92, 0.4],
-        [335, 150, -0.7],
+        [295, -96, 0.4],
+        [345, -52, -0.7],
       ].forEach(([bx, bz, brot], bi) => {
         const boat = new TransformNode(`lake_boat_${bi}`, scene);
         boat.position.set(bx, -1.5, bz);
@@ -1872,6 +2426,10 @@ export class BabylonCircuitWorldBuilder {
         mergeChunk(`boat_chunk_${bi}`, [hull, mast, sail], propLodDist);
       });
     }
+    if (await checkpoint()) return;
+
+    }
+    onProgress?.(33);
 
     // 7. Vibrant Neon Boost Pads & Solid Sloped Orange Launch Ramps
     const padMat = new StandardMaterial('circuit_boost_m', scene);
@@ -1935,25 +2493,25 @@ export class BabylonCircuitWorldBuilder {
 
     for (const rp of CIRCUIT_RAMPS) {
       const rampNode = new TransformNode(`ramp_node_${rp.id}`, scene);
-      rampNode.position.set(rp.pos.x, rp.pos.y + 0.015, rp.pos.z);
+      rampNode.position.set(rp.pos.x, rp.pos.y + 0.04, rp.pos.z);
       rampNode.rotationQuaternion = Quaternion.RotationYawPitchRoll(rp.yaw, -Math.atan(rp.slopeY), 0);
       this.nodes.push(rampNode);
 
-      const wedge = createRampWedgeMesh(`ramp_${rp.id}`, rp.width, rp.length, 1.48, scene);
+      const wedge = createRampWedgeMesh(`ramp_${rp.id}`, rp.width, rp.length, 1.5, scene);
       wedge.material = rampMat;
       wedge.parent = rampNode;
       wedge.alwaysSelectAsActiveMesh = true;
       this.meshes.push(wedge);
 
-      const slopeLen = Math.hypot(rp.length, 1.48);
-      const rampAngle = Math.atan2(1.48, rp.length);
+      const slopeLen = Math.hypot(rp.length, 1.5);
+      const rampAngle = Math.atan2(1.5, rp.length);
       for (const sx of [-1, 1]) {
         const rail = MeshBuilder.CreateBox(
           `ramp_rail_${rp.id}_${sx}`,
           { width: 0.28, height: 0.16, depth: slopeLen },
           scene,
         );
-        rail.position.set(sx * (rp.width * 0.5 + 0.1), 0.76, 0);
+        rail.position.set(sx * (rp.width * 0.5 + 0.1), 0.78, 0);
         rail.rotation.x = -rampAngle;
         rail.material = rampSideRailMat;
         rail.parent = rampNode;
@@ -1961,9 +2519,10 @@ export class BabylonCircuitWorldBuilder {
         this.meshes.push(rail);
       }
     }
+    if (await checkpoint()) return;
 
     // 8. Enriched External & Infield Scenery (Hills, Canyon Cliffs & Arch, Detailed Village Houses, Dense Thin-Instance Forests, Wind Turbines, Tire Walls, Flags, Alpine Mountains)
-    {
+    if (!isRing) {
       const trunkMat = makeSurfaceMat('c_trunk_m', { hex: '#6B3E26', metallic: 0.02, roughness: 0.92 });
       const pineMat = makeSurfaceMat('c_pine_m', { hex: '#14532D', metallic: 0.02, roughness: 0.88 });
       const oakMat = makeSurfaceMat('c_oak_m', { hex: '#22C55E', metallic: 0.02, roughness: 0.86 });
@@ -1988,37 +2547,32 @@ export class BabylonCircuitWorldBuilder {
 
       const houseSpecs: [number, number, number, number, number][] = [
         // [x, z, rotY, scale, variant(0..2)]
-        // Villaggio alpino NO (fuori dal rettilineo di partenza)
-        [-130, -150, 0.35, 1.15, 0],
-        [-168, -190, -0.25, 1.0, 1],
-        [-118, -235, 0.9, 1.1, 2],
-        [-195, -120, 0.1, 1.25, 0],
-        // Borgo del viadotto nord
-        [250, -650, -0.45, 1.18, 1],
-        [305, -668, 0.3, 1.05, 0],
-        [160, -610, -0.8, 1.22, 2],
-        // Cascine della cresta nord-est
-        [660, -430, -0.45, 1.18, 1],
-        [705, -360, 0.3, 1.05, 0],
-        // Borgo costiero est
-        [1045, 55, -1.5, 1.12, 0],
-        [1060, 130, -1.3, 1.22, 1],
-        [1035, 205, -1.7, 1.04, 2],
-        [1075, 285, -1.4, 1.16, 0],
-        // Villaggio sud
-        [705, 690, 3.0, 1.18, 1],
-        [640, 715, 2.7, 1.08, 2],
-        [430, 665, 0.15, 1.2, 0],
-        [250, 800, 0.15, 1.05, 1],
-        [170, 815, -0.35, 1.12, 2],
-        // Lodge della foresta ovest e fattoria della valle
-        [-625, 245, 1.4, 1.18, 2],
-        [-648, 170, 1.6, 1.1, 0],
-        [-610, 85, 1.2, 1.02, 1],
-        [-540, -120, 0.7, 1.22, 0],
-        [-130, 730, 2.4, 1.1, 1],
-        // Rimessa barche sul lago
-        [150, 40, 1.2, 1.05, 2],
+        // NW Alpine Village (outside Turn 1 / straight)
+        [-125, -245, 0.35, 1.15, 0],
+        [-162, -272, -0.25, 1.0, 1],
+        [-108, -305, 0.9, 1.1, 2],
+        [-190, -225, 0.1, 1.25, 0],
+        // NE Ridge Cottages (outside viaduct NE)
+        [785, -545, -0.45, 1.18, 1],
+        [835, -495, 0.3, 1.05, 0],
+        [895, -555, -0.8, 1.22, 2],
+        // East Coastal Hamlet (outside East straight)
+        [1040, 65, -1.5, 1.12, 0],
+        [1055, 130, -1.3, 1.22, 1],
+        [1030, 195, -1.7, 1.04, 2],
+        [1065, 280, -1.4, 1.16, 0],
+        // South Meadow Village
+        [395, 695, 3.0, 1.18, 1],
+        [455, 715, 2.7, 1.08, 2],
+        [205, 780, 0.15, 1.2, 0],
+        [142, 795, -0.35, 1.05, 1],
+        // West Forest Lodges & Valley Farm
+        [-605, 205, 1.4, 1.18, 2],
+        [-625, 135, 1.6, 1.1, 0],
+        [-592, 62, 1.2, 1.02, 1],
+        [-505, -150, 0.7, 1.22, 0],
+        // Scenic Lakeside Boat House
+        [218, -158, -0.6, 1.05, 2],
       ];
 
       const activeHouseSpecs = isLow ? houseSpecs.filter((_, idx) => idx % 2 === 0) : houseSpecs;
@@ -2031,8 +2585,9 @@ export class BabylonCircuitWorldBuilder {
       const hChimneys: Mesh[] = [];
       const hWindows: Mesh[] = [];
 
-      activeHouseSpecs.forEach(([hx, hz, hrot, sc, variant], idx) => {
-        if (!isClearOfTrack(hx, hz, 24)) return;
+      for (let idx = 0; idx < activeHouseSpecs.length; idx++) {
+        const [hx, hz, hrot, sc, variant] = activeHouseSpecs[idx];
+        if (!isClearOfTrack(hx, hz, 24)) continue;
         validHouses.push([hx, hz, hrot, sc, variant]);
         const hNode = new TransformNode(`village_house_${idx}`, scene);
         hNode.position.set(hx, -1.8, hz);
@@ -2147,7 +2702,8 @@ export class BabylonCircuitWorldBuilder {
             hWindows.push(sw);
           }
         }
-      });
+        if ((idx & 3) === 3 && (await checkpoint())) return;
+      }
 
       mergeChunk('h_plinths_merged', hPlinths, structLodDist + 160);
       mergeChunk('h_walls_cream', hWallsByVar[0], structLodDist + 160);
@@ -2158,16 +2714,18 @@ export class BabylonCircuitWorldBuilder {
       mergeChunk('h_roofs_slate', hRoofsSlate, structLodDist + 180);
       mergeChunk('h_chimneys_merged', hChimneys, structLodDist + 140);
       mergeChunk('h_windows_merged', hWindows, structLodDist + 160);
+      if (await checkpoint()) return;
 
       // Dense Forested Meadows across the entire 2850m landscape using GPU ThinInstances (zero stutter, 60 FPS)
       // Built as 4 spatial quadrants for clean frustum culling!
-      const buildForestBatch = () => {
+      const buildForestBatchAsync = async (): Promise<boolean> => {
         const treeQuads: { x: number; z: number; scale: number; kind: number; yaw: number }[][] = [[], [], [], []];
         const totalCandidates = isLow ? 780 : quality === 'medium' ? 2100 : 2950;
         const centerX = 220;
         const centerZ = 45;
 
         for (let k = 0; k < totalCandidates; k++) {
+          if ((k & 127) === 127 && (await checkpoint())) return true;
           const ang = k * 2.3999632; // golden-angle spiral
           const u = (k + 0.5) / totalCandidates;
           const rad = 55 + Math.sqrt(u) * 980;
@@ -2184,7 +2742,7 @@ export class BabylonCircuitWorldBuilder {
           if (tx > -68 && tx < 52 && tz > -95 && tz < 65) continue;
           // Clear of alpine lake & river
           if (Math.hypot((tx - lakeCx) / 1.24, tz - lakeCz) < 114) continue;
-          if (tx > 270 && tx < 370 && tz < 60 && tz > -640) continue;
+          if (tx > 315 && tx < 445 && tz < -120 && tz > -640) continue;
           // Clear of village houses
           let nearHouse = false;
           for (let hi = 0; hi < validHouses.length; hi++) {
@@ -2312,9 +2870,12 @@ export class BabylonCircuitWorldBuilder {
             autMaster.thinInstanceSetBuffer('matrix', buf, 16, true);
             autMaster.thinInstanceRefreshBoundingInfo(true);
           }
+          if (await checkpoint()) return true;
         }
+        return false;
       };
-      buildForestBatch();
+      if (await buildForestBatchAsync()) return;
+      onProgress?.(39);
     }
 
     if (quality !== 'low') {
@@ -2329,17 +2890,16 @@ export class BabylonCircuitWorldBuilder {
 
       // Rolling Green Foothills around perimeter & meadows
       const hillSpecs: [number, number, number, number][] = [
-        [-210, -300, 95, 24],
-        [250, -740, 115, 28],
-        [790, -640, 110, 26],
-        [1090, -130, 105, 25],
-        [1130, 430, 110, 28],
-        [700, 800, 112, 26],
-        [-100, 870, 98, 24],
-        [-690, 430, 108, 26],
-        [-650, -60, 96, 22],
-        [130, -210, 64, 15],
-        [230, 430, 56, 14],
+        [-210, -420, 95, 24],
+        [490, -760, 115, 28],
+        [980, -340, 105, 25],
+        [1080, 460, 110, 28],
+        [440, 845, 112, 26],
+        [-245, 810, 98, 24],
+        [-680, 380, 108, 26],
+        [-640, -160, 96, 22],
+        [120, -260, 64, 15],
+        [195, 340, 56, 14],
       ];
       const hills: Mesh[] = [];
       hillSpecs.forEach(([hx, hz, rad, hh], idx) => {
@@ -2352,30 +2912,29 @@ export class BabylonCircuitWorldBuilder {
       });
       mergeChunk('c_hills_merged', hills, structLodDist + 240);
 
-      // Rocky Canyon Cliffs & Stone Arch framing the Alternate Canyon/Mud Route (kept safely outside road bounds)
+      // Rocky Canyon Cliffs & Stone Arch framing the Alternate Canyon/Mud Route
       const canyonRocks: Mesh[] = [];
-      const canyonSpots: [number, number, number][] = [];
-      for (let ci = 0; ci < 18; ci++) {
-        const cs = CIRCUIT_ALT_SAMPLES[Math.floor(((ci >> 1) + 0.6) * 0.1 * CIRCUIT_ALT_SAMPLES.length)];
-        if (!cs) continue;
-        const cside = ci % 2 === 0 ? 1 : -1;
-        const coff = cs.halfWidth + 24 + (ci % 3) * 4;
-        canyonSpots.push([
-          cs.pos.x + cs.right.x * cside * coff,
-          cs.pos.z + cs.right.z * cside * coff,
-          10 + (ci % 4) * 1.2,
-        ]);
-      }
+      const canyonSpots: [number, number, number][] = [
+        [618, 12, 16],
+        [698, 92, 15],
+        [525, 132, 18],
+        [612, 222, 16],
+        [435, 275, 17],
+        [515, 362, 15],
+        [335, 405, 16],
+        [418, 488, 14],
+        [275, 505, 15],
+      ];
       canyonSpots.forEach(([rx, rz, rsz], idx) => {
-        if (!isClearOfTrack(rx, rz, rsz * 1.35 + 4)) return;
+        if (!isClearOfTrack(rx, rz, rsz * 0.65)) return;
         const cliff = MeshBuilder.CreatePolyhedron(`canyon_cliff_${idx}`, { type: 1, size: rsz }, scene);
         cliff.position.set(rx, rsz * 0.42 - 1.8, rz);
-        cliff.scaling.set(1.15, 1.45 + (idx % 3) * 0.25, 0.95);
+        cliff.scaling.set(1.25, 1.35 + (idx % 3) * 0.25, 1.0);
         cliff.rotation.y = idx * 0.9;
         cliff.material = canyonRockMat;
         canyonRocks.push(cliff);
       });
-      // Natural Canyon Arch over middle of alternate road (frac ~0.48), pillars safely clear of road & grounded
+      // Natural Canyon Arch over middle of alternate road (frac ~0.48)
       const archSample = CIRCUIT_ALT_SAMPLES[Math.floor(CIRCUIT_ALT_SAMPLES.length * 0.48)];
       if (archSample) {
         const archYaw = Math.atan2(archSample.dir.x, archSample.dir.z);
@@ -2384,54 +2943,48 @@ export class BabylonCircuitWorldBuilder {
         archNode.rotation.y = archYaw;
         this.nodes.push(archNode);
         for (const sx of [-1, 1]) {
-          const pillar = MeshBuilder.CreatePolyhedron(`c_arch_p_${sx}`, { type: 1, size: 3.6 }, scene);
-          pillar.position.set(sx * (archSample.halfWidth + 7.2), 3.8, 0);
-          pillar.scaling.set(0.65, 2.35, 0.85);
+          const pillar = MeshBuilder.CreatePolyhedron(`c_arch_p_${sx}`, { type: 1, size: 6.2 }, scene);
+          pillar.position.set(sx * (archSample.halfWidth + 4.8), 4.2, 0);
+          pillar.scaling.set(0.85, 1.8, 1.0);
           pillar.material = canyonRockMat;
           pillar.parent = archNode;
           canyonRocks.push(pillar);
         }
         const span = MeshBuilder.CreateBox(
           'c_arch_span',
-          { width: archSample.halfWidth * 2 + 16.5, height: 3.2, depth: 6.2 },
+          { width: archSample.halfWidth * 2 + 12.5, height: 3.4, depth: 6.5 },
           scene,
         );
-        span.position.set(0, 11.2, 0);
+        span.position.set(0, 10.6, 0);
         span.material = canyonRockMat;
         span.parent = archNode;
         canyonRocks.push(span);
       }
       mergeChunk('c_canyon_merged', canyonRocks, structLodDist);
 
-      // Tire Barrier Stacks & Trackside Flags along major corners (all grounded cleanly to terrain or deck shoulder)
+      // Tire Barrier Stacks & Trackside Flags along major corners
       const flagPoles: Mesh[] = [];
       const redFlags: Mesh[] = [];
       const blueFlags: Mesh[] = [];
       const tireMeshes: Mesh[] = [];
       for (let i = 12; i < CIRCUIT_SAMPLES.length; i += 24) {
         const s = CIRCUIT_SAMPLES[i];
-        const side: -1 | 1 = (i / 24) % 2 === 0 ? 1 : -1;
-        if (!isForkJunctionOpen(false, i, side)) {
-          const fx = s.pos.x + s.right.x * side * (s.halfWidth + 2.6);
-          const fz = s.pos.z + s.right.z * side * (s.halfWidth + 2.6);
-          const poleBot = -2.0;
-          const poleTop = s.pos.y + 6.2;
-          const poleH = poleTop - poleBot;
-          const pole = MeshBuilder.CreateCylinder(`tflag_p_${i}`, { height: poleH, diameter: 0.22, tessellation: 6 }, scene);
-          pole.position.set(fx, (poleBot + poleTop) * 0.5, fz);
-          pole.material = postMat;
-          flagPoles.push(pole);
+        const side = (i / 24) % 2 === 0 ? 1 : -1;
+        if (isForkJunctionOpen(false, i, side)) continue;
+        const fx = s.pos.x + s.right.x * side * (s.halfWidth + 2.6);
+        const fz = s.pos.z + s.right.z * side * (s.halfWidth + 2.6);
+        const pole = MeshBuilder.CreateCylinder(`tflag_p_${i}`, { height: 6.2, diameter: 0.22, tessellation: 6 }, scene);
+        pole.position.set(fx, s.pos.y + 3.1, fz);
+        pole.material = postMat;
+        flagPoles.push(pole);
 
-          const banner = MeshBuilder.CreateBox(`tflag_b_${i}`, { width: 0.08, height: 1.5, depth: 2.5 }, scene);
-          banner.position.set(fx, s.pos.y + 5.3, fz);
-          banner.rotation.y = Math.atan2(s.dir.x, s.dir.z);
-          banner.material = (i / 24) % 2 === 0 ? flagRedMat : flagBlueMat;
-          ((i / 24) % 2 === 0 ? redFlags : blueFlags).push(banner);
-        }
+        const banner = MeshBuilder.CreateBox(`tflag_b_${i}`, { width: 0.08, height: 1.5, depth: 2.5 }, scene);
+        banner.position.set(fx, s.pos.y + 5.3, fz);
+        banner.rotation.y = Math.atan2(s.dir.x, s.dir.z);
+        banner.material = (i / 24) % 2 === 0 ? flagRedMat : flagBlueMat;
+        ((i / 24) % 2 === 0 ? redFlags : blueFlags).push(banner);
 
-        const tireSide: -1 | 1 = -side as -1 | 1;
-        if (i % 48 === 0 && !isForkJunctionOpen(false, i, tireSide)) {
-          const tireLat = s.pos.y <= 0.35 ? s.halfWidth + 1.25 : s.halfWidth + 0.52;
+        if (i % 48 === 0) {
           for (let ti = 0; ti < 3; ti++) {
             const tire = MeshBuilder.CreateTorus(
               `tstack_${i}_${ti}`,
@@ -2439,9 +2992,9 @@ export class BabylonCircuitWorldBuilder {
               scene,
             );
             tire.position.set(
-              s.pos.x + s.right.x * tireSide * tireLat,
+              s.pos.x - s.right.x * side * (s.halfWidth + 1.5),
               s.pos.y + 0.28 + ti * 0.42,
-              s.pos.z + s.right.z * tireSide * tireLat,
+              s.pos.z - s.right.z * side * (s.halfWidth + 1.5),
             );
             tire.material = tireBlackMat;
             tireMeshes.push(tire);
@@ -2452,16 +3005,16 @@ export class BabylonCircuitWorldBuilder {
       mergeChunk('c_flags_red', redFlags, propLodDist);
       mergeChunk('c_flags_blue', blueFlags, propLodDist);
       mergeChunk('c_tires_merged', tireMeshes, propLodDist);
+      if (await checkpoint()) return;
 
       // Animated Wind Turbines on outer ridges
       const turbineTowers: Mesh[] = [];
       const turbinePositions: [number, number][] = [
-        [-610, -260],
-        [-625, 525],
-        [1035, -60],
-        [700, -690],
-        [610, 765],
-        [-80, -380],
+        [-580, -320],
+        [-575, 495],
+        [1025, -145],
+        [645, -675],
+        [595, 710],
       ];
       turbinePositions.forEach(([wx, wz], idx) => {
         if (!isClearOfTrack(wx, wz, 22)) return;
@@ -2493,13 +3046,14 @@ export class BabylonCircuitWorldBuilder {
       mergeChunk('c_wt_towers', turbineTowers, structLodDist + 240);
 
       // Scenic Boulders
-      const rocks: [number, number][] = [];
-      for (let ri = 6; ri < CIRCUIT_SAMPLES.length; ri += isLow ? 40 : 22) {
-        const rs = CIRCUIT_SAMPLES[ri];
-        const rside = (ri / 22) % 2 < 1 ? 1 : -1;
-        const roff = rs.halfWidth + 19 + (ri % 5) * 2.5;
-        rocks.push([rs.pos.x + rs.right.x * rside * roff, rs.pos.z + rs.right.z * rside * roff]);
-      }
+      const rocks: [number, number][] = [
+        [136, -242],
+        [240, -345],
+        [-134, 198],
+        [-82, -162],
+        [152, 412],
+        [720, 290],
+      ];
       const rockList: Mesh[] = [];
       rocks.forEach(([rx, rz], idx) => {
         if (!isClearOfTrack(rx, rz, 14)) return;
@@ -2510,98 +3064,6 @@ export class BabylonCircuitWorldBuilder {
         rockList.push(rock);
       });
       mergeChunk('c_rocks_merged', rockList, propLodDist);
-
-      // Lampioni lungo il bordo pista (pali ancorati a terra + testa luminosa), uniti in 4 blocchi per culling
-      {
-        const nS = CIRCUIT_SAMPLES.length;
-        const lampStep = isLow ? 16 : 10;
-        const poleQ: Mesh[][] = [[], [], [], []];
-        const headQ: Mesh[][] = [[], [], [], []];
-        for (let li = 5; li < nS; li += lampStep) {
-          const ls = CIRCUIT_SAMPLES[li];
-          const lside: -1 | 1 = (li / lampStep) % 2 < 1 ? 1 : -1;
-          if (isForkJunctionOpen(false, li, lside)) continue;
-          const lo = ls.halfWidth + 2.6;
-          const lx = ls.pos.x + ls.right.x * lside * lo;
-          const lz = ls.pos.z + ls.right.z * lside * lo;
-          const lq = Math.min(3, Math.floor((li / nS) * 4));
-          const poleBot = -2.0;
-          const poleTop = ls.pos.y + 7.4;
-          const poleH = poleTop - poleBot;
-          const pole = MeshBuilder.CreateCylinder(`lamp_pole_${li}`, { height: poleH, diameter: 0.22, tessellation: 5 }, scene);
-          pole.position.set(lx, (poleBot + poleTop) * 0.5, lz);
-          pole.material = postMat;
-          poleQ[lq].push(pole);
-          const head = MeshBuilder.CreateBox(`lamp_head_${li}`, { width: 1.5, height: 0.22, depth: 0.5 }, scene);
-          head.position.set(lx - ls.right.x * lside * 0.7, ls.pos.y + 7.45, lz - ls.right.z * lside * 0.7);
-          head.rotation.y = Math.atan2(ls.right.x, ls.right.z);
-          head.material = tunnelGlowMat;
-          headQ[lq].push(head);
-        }
-        for (let q = 0; q < 4; q++) {
-          mergeChunk(`lamp_poles_q${q}`, poleQ[q], propLodDist);
-          mergeChunk(`lamp_heads_q${q}`, headQ[q], propLodDist);
-        }
-      }
-
-      // Cartelli di curva (chevron) sul lato esterno delle curve più strette, ancorati saldamente a terra
-      {
-        const nS = CIRCUIT_SAMPLES.length;
-        const chevL = new StandardMaterial('chev_l_m', scene);
-        const chevR = new StandardMaterial('chev_r_m', scene);
-        const chevTexL = makeBannerSignTexture(scene, '<<<', '#F59E0B');
-        const chevTexR = makeBannerSignTexture(scene, '>>>', '#F59E0B');
-        this.textures.push(chevTexL, chevTexR);
-        chevL.diffuseTexture = chevTexL;
-        chevR.diffuseTexture = chevTexR;
-        chevL.emissiveColor = new Color3(0.22, 0.22, 0.22);
-        chevR.emissiveColor = new Color3(0.22, 0.22, 0.22);
-        this.mats.push(chevL, chevR);
-        let lastSign = -999;
-        for (let ci = 8; ci < nS - 8; ci++) {
-          if (ci - lastSign < 14) continue;
-          const a0 = CIRCUIT_SAMPLES[ci - 6].dir;
-          const a1 = CIRCUIT_SAMPLES[ci + 6].dir;
-          const cross = a0.x * a1.z - a0.z * a1.x;
-          const turn = Math.abs(Math.atan2(cross, a0.x * a1.x + a0.z * a1.z));
-          if (turn < 0.62) continue; // solo curve > ~35°
-          const cs = CIRCUIT_SAMPLES[ci];
-          // lato esterno = opposto al verso di curvatura
-          const outer: -1 | 1 = cross > 0 ? -1 : 1;
-          if (isForkJunctionOpen(false, ci, outer)) continue;
-          const co = cs.halfWidth + 4.6;
-          const cx = cs.pos.x + cs.right.x * outer * co;
-          const cz = cs.pos.z + cs.right.z * outer * co;
-          if (!isClearOfTrack(cx, cz, 2.5)) continue;
-          lastSign = ci;
-          const cNode = new TransformNode(`chev_${ci}`, scene);
-          cNode.position.set(cx, cs.pos.y, cz);
-          cNode.rotation.y = Math.atan2(cs.dir.x, cs.dir.z);
-          this.nodes.push(cNode);
-          const legBot = -2.0 - cs.pos.y;
-          const legTop = 2.6;
-          const legH = legTop - legBot;
-          for (const px of [-1.4, 1.4]) {
-            const leg = MeshBuilder.CreateCylinder(`chev_leg_${ci}_${px}`, { height: legH, diameter: 0.18, tessellation: 6 }, scene);
-            leg.position.set(px, (legBot + legTop) * 0.5, 0);
-            leg.material = postMat;
-            leg.parent = cNode;
-            this.meshes.push(leg);
-          }
-          const chevBack = MeshBuilder.CreateBox(`chev_back_${ci}`, { width: 4.5, height: 1.18, depth: 0.1 }, scene);
-          chevBack.position.set(0, 2.5, 0);
-          chevBack.material = postMat;
-          chevBack.parent = cNode;
-          this.meshes.push(chevBack);
-          for (const fd of [-1, 1] as const) {
-            const q = createBannerSignQuad(`chev_q_${ci}_${fd}`, 4.4, 1.1, fd, scene);
-            q.position.set(0, 2.5, fd * 0.06);
-            q.material = cross > 0 ? chevL : chevR;
-            q.parent = cNode;
-            this.meshes.push(q);
-          }
-        }
-      }
 
       // Distant Snow-Capped Alpine Mountain Ring framing the expanded 2850m horizon
       const mtnQuads: Mesh[][] = [[], [], [], []];
@@ -2639,8 +3101,33 @@ export class BabylonCircuitWorldBuilder {
       for (let q = 0; q < 4; q++) {
         mergeChunk(`mtn_q${q}`, mtnQuads[q]);
         mergeChunk(`mtn_snow_q${q}`, snowQuads[q]);
+        if (await checkpoint()) return;
       }
     }
+
+    if (isRing) {
+      await buildCircuitSceneryAsync(
+        {
+          scene,
+          quality,
+          isLow,
+          meshes: this.meshes,
+          nodes: this.nodes,
+          mats: this.mats,
+          textures: this.textures,
+          turbineRotors: this.turbineRotors,
+          mergeChunk,
+          makeSurfaceMat,
+          grassTex,
+          gravelTex,
+          propLodDist,
+          structLodDist,
+        },
+        checkpoint,
+      );
+      if (isCancelled?.() || scene.isDisposed) return;
+    }
+    onProgress?.(44);
 
     // Thin-Instance GPU Weather Effects (multi-layer crossed rain streaks + far curtains + road splashes)
     if (weather === 'rain' || weather === 'storm') {
@@ -2800,7 +3287,11 @@ export class BabylonCircuitWorldBuilder {
 
     this.pickupRingMats = {
       homing_missile: makeGlowMat('pu_r_hm', '#EF4444', '#DC2626', 1, true),
+      triple_missile: makeGlowMat('pu_r_tm', '#FB923C', '#EA580C', 1, true),
+      leader_missile: makeGlowMat('pu_r_lm', '#F43F5E', '#E11D48', 1, true),
       bomb: makeGlowMat('pu_r_bm', '#F97316', '#EA580C', 1, true),
+      oil_slick: makeGlowMat('pu_r_ol', '#38BDF8', '#0F172A', 1, true),
+      mud_trap: makeGlowMat('pu_r_md', '#A16207', '#713F12', 1, true),
       lightning: makeGlowMat('pu_r_lt', '#FACC15', '#EAB308', 1, true),
       turbo: makeGlowMat('pu_r_tb', '#38BDF8', '#0284C7', 1, true),
       shockwave: makeGlowMat('pu_r_sw', '#A855F7', '#7E22CE', 1, true),
@@ -2814,25 +3305,65 @@ export class BabylonCircuitWorldBuilder {
       dark: makeGlowMat('pu_b_dark', '#1E293B', '#0F172A'),
       orange: makeGlowMat('pu_b_orange', '#F97316', '#EA580C', 1, true),
       yellow: makeGlowMat('pu_b_yellow', '#FEF08A', '#EAB308', 1, true),
+      gold: makeGlowMat('pu_b_gold', '#FACC15', '#CA8A04', 1, true),
       cyan: makeGlowMat('pu_b_cyan', '#38BDF8', '#0284C7'),
       purple: makeGlowMat('pu_b_purple', '#A855F7', '#6B21A8'),
       green: makeGlowMat('pu_b_green', '#22C55E', '#15803D'),
       teal: makeGlowMat('pu_b_teal', '#06B6D4', '#0E7490', 0.92),
+      crimson: makeGlowMat('pu_b_crimson', '#E11D48', '#9F1239'),
+      slate: makeGlowMat('pu_b_slate', '#0F172A', '#020617'),
+      brown: makeGlowMat('pu_b_brown', '#854D0E', '#422006'),
     };
 
     this.homingMat = makeGlowMat('pool_homing_m', '#EF4444', '#B91C1C');
+    this.straightRocketMat = makeGlowMat('pool_str_m', '#F97316', '#EA580C');
+    this.leaderMissileMat = makeGlowMat('pool_lead_m', '#E11D48', '#BE123C');
+    this.leaderGoldMat = makeGlowMat('pool_lgold_m', '#FACC15', '#CA8A04');
     this.rocketFinMat = makeGlowMat('pool_rfin_m', '#F8FAFC', '#94A3B8');
     this.rocketFlameMat = makeGlowMat('pool_rflm_m', '#38BDF8', '#FACC15', 1, true);
 
     this.bombBodyMat = makeGlowMat('pool_bomb_m', '#1E293B', '#0F172A');
     this.bombFuseMat = makeGlowMat('pool_bfuse_m', '#FACC15', '#D97706');
     this.bombBeaconMat = makeGlowMat('pool_bbeacon_m', '#EF4444', '#FF2222', 1, true);
+    const oilDecalTex = makeOilSlickTexture(scene);
+    const mudDecalTex = makeMudTrapTexture(scene);
+    this.textures.push(oilDecalTex, mudDecalTex);
+
+    const oilDecalMat = new StandardMaterial('pool_oil_decal_m', scene);
+    oilDecalMat.diffuseTexture = oilDecalTex;
+    oilDecalMat.opacityTexture = oilDecalTex;
+    oilDecalMat.emissiveTexture = oilDecalTex;
+    oilDecalMat.useAlphaFromDiffuseTexture = true;
+    oilDecalMat.emissiveColor = new Color3(0.45, 0.48, 0.54);
+    oilDecalMat.specularColor = new Color3(0.95, 0.98, 1.0);
+    oilDecalMat.specularPower = 96;
+    oilDecalMat.backFaceCulling = false;
+    oilDecalMat.disableDepthWrite = true;
+    oilDecalMat.zOffset = -3;
+    this.mats.push(oilDecalMat);
+    this.oilPoolMat = oilDecalMat;
+
+    const mudDecalMat = new StandardMaterial('pool_mud_decal_m', scene);
+    mudDecalMat.diffuseTexture = mudDecalTex;
+    mudDecalMat.opacityTexture = mudDecalTex;
+    mudDecalMat.emissiveTexture = mudDecalTex;
+    mudDecalMat.useAlphaFromDiffuseTexture = true;
+    mudDecalMat.emissiveColor = new Color3(0.32, 0.28, 0.24);
+    mudDecalMat.specularColor = new Color3(0.42, 0.36, 0.28);
+    mudDecalMat.specularPower = 48;
+    mudDecalMat.backFaceCulling = false;
+    mudDecalMat.disableDepthWrite = true;
+    mudDecalMat.zOffset = -3;
+    this.mats.push(mudDecalMat);
+    this.mudPoolMat = mudDecalMat;
 
     this.warnMat = makeGlowMat('pool_warn_m', '#FACC15', '#EF4444', 0.42, true);
     this.warnRingMat = makeGlowMat('pool_warn_ring_m', '#FEF08A', '#EF4444', 1, true);
     this.boltMat = makeGlowMat('pool_bolt_m', '#FEF08A', '#38BDF8', 1, true);
-    this.shockMat = makeGlowMat('pool_shock_m', '#8B5CF6', '#38BDF8', 0.84, true);
-    this.shockDiscMat = makeGlowMat('pool_shock_disc_m', '#38BDF8', '#6366F1', 0.3, true);
+    this.shockMat = makeGlowMat('pool_shock_m', '#A855F7', '#38BDF8', 0.92, true);
+    this.shockMat.backFaceCulling = false;
+    this.shockDiscMat = makeGlowMat('pool_shock_disc_m', '#38BDF8', '#7C3AED', 0.46, true);
+    this.shockDiscMat.backFaceCulling = false;
 
     const confettiHexes = ['#FACC15', '#38BDF8', '#EF4444', '#22C55E', '#EC4899', '#A855F7'];
     this.confettiMats = confettiHexes.map((hex, ci) =>
@@ -3038,9 +3569,92 @@ export class BabylonCircuitWorldBuilder {
     shCore.material = bm.white;
     shCore.parent = shGrp;
 
+    // 8. Triple Missile (3 Fanned Orange Rockets)
+    const tmGrp = makeGroup('triple_missile');
+    const tmTilt = new TransformNode(`pu_${id}_tm_t`, scene);
+    tmTilt.parent = tmGrp;
+    tmTilt.rotation.x = -0.32;
+    [-0.32, 0, 0.32].forEach((ox, ri) => {
+      const sub = new TransformNode(`pu_${id}_tms_${ri}`, scene);
+      sub.position.set(ox, ri === 1 ? 0.14 : -0.05, 0);
+      sub.rotation.z = ox * -0.45;
+      sub.parent = tmTilt;
+      const tb = MeshBuilder.CreateCylinder(`pu_${id}_tmb_${ri}`, { height: 0.78, diameter: 0.24, tessellation: 8 }, scene);
+      tb.rotation.x = Math.PI / 2;
+      tb.material = bm.orange;
+      tb.parent = sub;
+      const tn = MeshBuilder.CreateCylinder(`pu_${id}_tmn_${ri}`, { height: 0.32, diameterTop: 0.02, diameterBottom: 0.25, tessellation: 8 }, scene);
+      tn.rotation.x = Math.PI / 2;
+      tn.position.z = 0.54;
+      tn.material = bm.white;
+      tn.parent = sub;
+    });
+
+    // 9. Leader Missile (Heavy Winged Crimson/Gold Mega Rocket)
+    const lmGrp = makeGroup('leader_missile');
+    const lmTilt = new TransformNode(`pu_${id}_lm_t`, scene);
+    lmTilt.parent = lmGrp;
+    lmTilt.rotation.x = -0.38;
+    const lmBody = MeshBuilder.CreateCylinder(`pu_${id}_lmb`, { height: 1.15, diameter: 0.44, tessellation: 10 }, scene);
+    lmBody.rotation.x = Math.PI / 2;
+    lmBody.material = bm.crimson;
+    lmBody.parent = lmTilt;
+    const lmNose = MeshBuilder.CreateCylinder(`pu_${id}_lmn`, { height: 0.52, diameterTop: 0.02, diameterBottom: 0.46, tessellation: 10 }, scene);
+    lmNose.rotation.x = Math.PI / 2;
+    lmNose.position.z = 0.82;
+    lmNose.material = bm.gold;
+    lmNose.parent = lmTilt;
+    const lmWing = MeshBuilder.CreateBox(`pu_${id}_lmw`, { width: 1.05, height: 0.08, depth: 0.44 }, scene);
+    lmWing.position.z = -0.25;
+    lmWing.material = bm.gold;
+    lmWing.parent = lmTilt;
+    const lmCrown = MeshBuilder.CreateTorus(`pu_${id}_lmc`, { diameter: 0.62, thickness: 0.1, tessellation: 14 }, scene);
+    lmCrown.position.z = 0.25;
+    lmCrown.material = bm.gold;
+    lmCrown.parent = lmTilt;
+
+    // 10. Oil Slick (Dark Glossy Puddle + Cyan Sheen Orb)
+    const olGrp = makeGroup('oil_slick');
+    const olDisc = MeshBuilder.CreateCylinder(`pu_${id}_old`, { height: 0.12, diameter: 1.05, tessellation: 16 }, scene);
+    olDisc.position.y = -0.18;
+    olDisc.material = bm.slate;
+    olDisc.parent = olGrp;
+    const olSheen = MeshBuilder.CreateTorus(`pu_${id}_ols`, { diameter: 0.72, thickness: 0.09, tessellation: 16 }, scene);
+    olSheen.position.y = -0.1;
+    olSheen.material = bm.cyan;
+    olSheen.parent = olGrp;
+    const olDrop = MeshBuilder.CreateSphere(`pu_${id}_oldr`, { diameter: 0.44, segments: 10 }, scene);
+    olDrop.position.y = 0.3;
+    olDrop.scaling.set(0.88, 1.35, 0.88);
+    olDrop.material = bm.cyan;
+    olDrop.parent = olGrp;
+
+    // 11. Mud Trap (Brown Mud Mound + Bubbling Orbs + Capture Ring)
+    const mdGrp = makeGroup('mud_trap');
+    const mdBase = MeshBuilder.CreateCylinder(`pu_${id}_mdb`, { height: 0.22, diameterTop: 0.88, diameterBottom: 1.15, tessellation: 14 }, scene);
+    mdBase.position.y = -0.14;
+    mdBase.material = bm.brown;
+    mdBase.parent = mdGrp;
+    const mdRing = MeshBuilder.CreateTorus(`pu_${id}_mdr`, { diameter: 1.15, thickness: 0.1, tessellation: 16 }, scene);
+    mdRing.position.y = -0.22;
+    mdRing.material = bm.orange;
+    mdRing.parent = mdGrp;
+    const mdBub1 = MeshBuilder.CreateSphere(`pu_${id}_mdb1`, { diameter: 0.34, segments: 8 }, scene);
+    mdBub1.position.set(-0.2, 0.12, 0.15);
+    mdBub1.material = bm.brown;
+    mdBub1.parent = mdGrp;
+    const mdBub2 = MeshBuilder.CreateSphere(`pu_${id}_mdb2`, { diameter: 0.26, segments: 8 }, scene);
+    mdBub2.position.set(0.24, 0.24, -0.12);
+    mdBub2.material = bm.orange;
+    mdBub2.parent = mdGrp;
+
     return {
       homing_missile: hm,
+      triple_missile: tmGrp,
+      leader_missile: lmGrp,
       bomb: bmGrp,
+      oil_slick: olGrp,
+      mud_trap: mdGrp,
       lightning: ltGrp,
       turbo: tbGrp,
       shockwave: swGrp,
@@ -3049,9 +3663,13 @@ export class BabylonCircuitWorldBuilder {
     };
   }
 
-  public prebuildPowerupPool(itemBoxes: CarChaosMatchState['itemBoxes']): void {
+  public async prebuildPowerupPoolAsync(
+    itemBoxes: CarChaosMatchState['itemBoxes'],
+    isCancelled?: () => boolean,
+  ): Promise<void> {
     const scene = this.sceneRef;
     if (!scene || scene.isDisposed || !itemBoxes || itemBoxes.length === 0) return;
+    const checkpoint = createFrameBudget(5, () => Boolean(isCancelled?.() || scene.isDisposed));
     for (const box of itemBoxes) {
       if (this.itemBoxPool.has(box.id)) continue;
       const root = new TransformNode(`ibox_root_${box.id}`, scene);
@@ -3065,6 +3683,7 @@ export class BabylonCircuitWorldBuilder {
       ring.parent = root;
       const models = this.createPowerupModels(box.id, spinner, scene);
       this.itemBoxPool.set(box.id, { root, spinner, ring, models });
+      if (await checkpoint()) return;
     }
   }
 
@@ -3389,7 +4008,7 @@ export class BabylonCircuitWorldBuilder {
       }
     }
 
-    // 2. Pooled Multi-Part Homing Missiles
+    // 2. Pooled Multi-Part Projectiles (Homing Missile, Triple Straight Rocket, Leader Mega-Missile)
     if (carChaos.projectiles.length > 0 || this.projectilePool.size > 0) {
       const activeProjIds = new Set(carChaos.projectiles.map((p) => p.id));
       for (const [id, pv] of this.projectilePool.entries()) {
@@ -3427,6 +4046,7 @@ export class BabylonCircuitWorldBuilder {
           nose.material = this.rocketFinMat;
           nose.parent = root;
 
+          const fins: Mesh[] = [];
           for (let fi = 0; fi < 4; fi++) {
             const fin = MeshBuilder.CreateBox(
               `proj_fin_${uid}_${fi}`,
@@ -3438,6 +4058,7 @@ export class BabylonCircuitWorldBuilder {
             fin.rotation.z = -ang;
             fin.material = this.rocketFinMat;
             fin.parent = root;
+            fins.push(fin);
           }
 
           const flame = MeshBuilder.CreateCylinder(
@@ -3458,19 +4079,43 @@ export class BabylonCircuitWorldBuilder {
           ring.material = this.pickupRingMats.homing_missile || this.warnRingMat;
           ring.parent = root;
 
-          pv = { root, flame, ring };
+          pv = { root, body, nose, fins, flame, ring };
         } else {
           pv.root.setEnabled(true);
         }
         this.projectilePool.set(p.id, pv);
       }
+
+      const isLeader = p.kind === 'leader_missile';
+      const isStraight = p.kind === 'straight_rocket';
+      const targetBodyMat = isLeader
+        ? this.leaderMissileMat
+        : isStraight
+          ? this.straightRocketMat
+          : this.homingMat;
+      if (targetBodyMat && pv.body.material !== targetBodyMat) pv.body.material = targetBodyMat;
+      const targetTrimMat = isLeader ? this.leaderGoldMat : this.rocketFinMat;
+      if (targetTrimMat && pv.nose.material !== targetTrimMat) {
+        pv.nose.material = targetTrimMat;
+        for (const f of pv.fins) f.material = targetTrimMat;
+      }
+      const targetRingMat =
+        (isLeader
+          ? this.pickupRingMats.leader_missile
+          : isStraight
+            ? this.pickupRingMats.triple_missile
+            : this.pickupRingMats.homing_missile) || this.warnRingMat;
+      if (targetRingMat && pv.ring.material !== targetRingMat) pv.ring.material = targetRingMat;
+
+      const projScale = isLeader ? 1.55 : isStraight ? 0.88 : 1.0;
+      pv.root.scaling.setAll(projScale);
       pv.root.position.set(p.pos.x, p.pos.y, p.pos.z);
       pv.root.rotation.y = p.yaw;
       pv.flame.scaling.y = 0.8 + Math.sin(elapsed * 42) * 0.35;
-      pv.ring.rotation.z = elapsed * 6;
+      pv.ring.rotation.z = elapsed * (isLeader ? 10 : 6);
     }
 
-    // 3. Pooled Track Bombs (persist until triggered by a racer)
+    // 3. Pooled Track Hazards (Bombs, Oil Slicks, Mud Traps)
     const activeBombs = carChaos.bombs || [];
     if (activeBombs.length > 0 || this.bombPool.size > 0) {
       const activeBombIds = new Set(activeBombs.map((b) => b.id));
@@ -3489,9 +4134,13 @@ export class BabylonCircuitWorldBuilder {
         if (!bv) {
           const uid = `bmp_${Math.random().toString(36).slice(2, 7)}`;
           const root = new TransformNode(`bomb_root_${uid}`, scene);
+
+          // Sub-group A: Explosive Mine
+          const bombGroup = new TransformNode(`bomb_grp_${uid}`, scene);
+          bombGroup.parent = root;
           const sphere = MeshBuilder.CreateSphere(`bomb_s_${uid}`, { diameter: 1.08, segments: 12 }, scene);
           sphere.material = this.bombBodyMat;
-          sphere.parent = root;
+          sphere.parent = bombGroup;
 
           const collar = MeshBuilder.CreateCylinder(
             `bomb_c_${uid}`,
@@ -3500,32 +4149,83 @@ export class BabylonCircuitWorldBuilder {
           );
           collar.position.y = 0.5;
           collar.material = this.bombFuseMat;
-          collar.parent = root;
+          collar.parent = bombGroup;
 
           const beacon = MeshBuilder.CreateSphere(`bomb_b_${uid}`, { diameter: 0.36, segments: 8 }, scene);
           beacon.position.y = 0.68;
           beacon.material = this.bombBeaconMat;
-          beacon.parent = root;
+          beacon.parent = bombGroup;
 
-          const ring = MeshBuilder.CreateTorus(
+          const bombRing = MeshBuilder.CreateTorus(
             `bomb_r_${uid}`,
             { diameter: 2.4, thickness: 0.12, tessellation: 18 },
             scene,
           );
-          ring.position.y = -0.45;
-          ring.material = this.bombBeaconMat;
-          ring.parent = root;
+          bombRing.position.y = -0.45;
+          bombRing.material = this.bombBeaconMat;
+          bombRing.parent = bombGroup;
 
-          bv = { root, beacon, ring };
+          // Sub-group B: Realistic Organic Oil Slick Stain Decal (root y = groundY + 0.14 -> -0.07 sits cleanly on asphalt)
+          const oilGroup = new TransformNode(`oil_grp_${uid}`, scene);
+          oilGroup.parent = root;
+          const oilDecal = MeshBuilder.CreatePlane(`oil_decal_${uid}`, { size: 6.2 }, scene);
+          oilDecal.rotation.x = Math.PI * 0.5;
+          oilDecal.bakeCurrentTransformIntoVertices();
+          oilDecal.position.y = -0.07;
+          oilDecal.material = this.oilPoolMat;
+          oilDecal.isPickable = false;
+          oilDecal.parent = oilGroup;
+
+          // Sub-group C: Realistic Organic Mud Trap Splatter Decal
+          const mudGroup = new TransformNode(`mud_grp_${uid}`, scene);
+          mudGroup.parent = root;
+          const mudDecal = MeshBuilder.CreatePlane(`mud_decal_${uid}`, { size: 7.4 }, scene);
+          mudDecal.rotation.x = Math.PI * 0.5;
+          mudDecal.bakeCurrentTransformIntoVertices();
+          mudDecal.position.y = -0.07;
+          mudDecal.material = this.mudPoolMat;
+          mudDecal.isPickable = false;
+          mudDecal.parent = mudGroup;
+
+          bv = { root, bombGroup, beacon, bombRing, oilGroup, mudGroup };
         } else {
           bv.root.setEnabled(true);
         }
         this.bombPool.set(b.id, bv);
       }
+
+      const kind = b.kind ?? 'bomb';
+      const showBomb = kind === 'bomb';
+      const showOil = kind === 'oil_slick';
+      const showMud = kind === 'mud_trap';
+      if (bv.bombGroup.isEnabled() !== showBomb) bv.bombGroup.setEnabled(showBomb);
+      if (bv.oilGroup.isEnabled() !== showOil) bv.oilGroup.setEnabled(showOil);
+      if (bv.mudGroup.isEnabled() !== showMud) bv.mudGroup.setEnabled(showMud);
+
       bv.root.position.set(b.pos.x, b.pos.y, b.pos.z);
-      const pulse = 0.85 + Math.sin(elapsed * 14) * 0.28;
-      bv.beacon.scaling.setAll(pulse);
-      bv.ring.scaling.set(0.9 + Math.sin(elapsed * 10) * 0.12, 1, 0.9 + Math.sin(elapsed * 10) * 0.12);
+      if (showBomb) {
+        const pulse = 0.85 + Math.sin(elapsed * 14) * 0.28;
+        bv.beacon.scaling.setAll(pulse);
+        bv.bombRing.scaling.set(0.9 + Math.sin(elapsed * 10) * 0.12, 1, 0.9 + Math.sin(elapsed * 10) * 0.12);
+      } else if (showOil || showMud) {
+        let idHash = 0;
+        for (let hi = 0; hi < b.id.length; hi++) {
+          idHash = (idHash * 31 + b.id.charCodeAt(hi)) | 0;
+        }
+        const stainAngle = ((idHash >>> 0) % 360) * (Math.PI / 180);
+        const surfProj = projectToCircuit(b.pos.x, b.pos.z);
+        const trackYaw = Math.atan2(surfProj.sample.dir.x, surfProj.sample.dir.z);
+        const slopeQuat = Quaternion.RotationYawPitchRoll(
+          trackYaw,
+          -Math.atan(surfProj.sample.slopeY),
+          0,
+        ).multiply(Quaternion.RotationYawPitchRoll(stainAngle, 0, 0));
+        if (showOil) {
+          bv.oilGroup.rotationQuaternion = slopeQuat;
+        } else {
+          bv.mudGroup.rotationQuaternion = slopeQuat;
+        }
+      }
     }
 
     // 4. Pooled Lightning Reticles & Jagged Bolts
@@ -3595,12 +4295,13 @@ export class BabylonCircuitWorldBuilder {
       entry.boltGroup.rotation.y = elapsed * 14;
     }
 
-    // 5. Pooled Dual-Layer Electric Shockwaves
+    // 5. Pooled Multi-Layer Electric Shockwaves centered around caster car
     if (carChaos.shockwaves.length > 0 || this.shockwavePool.size > 0) {
       const activeSwIds = new Set(carChaos.shockwaves.map((s) => s.id));
       for (const [id, entry] of this.shockwavePool.entries()) {
         if (!activeSwIds.has(id)) {
           entry.torus.setEnabled(false);
+          entry.innerRing.setEnabled(false);
           entry.disc.setEnabled(false);
           this.shockwavePool.delete(id);
           this.freeShockwaves.push(entry);
@@ -3615,26 +4316,45 @@ export class BabylonCircuitWorldBuilder {
           const uid = `swp_${Math.random().toString(36).slice(2, 7)}`;
           const torus = MeshBuilder.CreateTorus(
             `sw_${uid}`,
-            { diameter: 2.0, thickness: 0.24, tessellation: 24 },
+            { diameter: 2.0, thickness: 0.38, tessellation: 28 },
             scene,
           );
           torus.material = this.shockMat;
 
-          const disc = MeshBuilder.CreateDisc(`sw_d_${uid}`, { radius: 1.0, tessellation: 24 }, scene);
+          const innerRing = MeshBuilder.CreateTorus(
+            `sw_ir_${uid}`,
+            { diameter: 2.6, thickness: 0.2, tessellation: 24 },
+            scene,
+          );
+          innerRing.material = this.shockMat;
+
+          const disc = MeshBuilder.CreateDisc(`sw_d_${uid}`, { radius: 1.0, tessellation: 28 }, scene);
           disc.rotation.x = Math.PI / 2;
           disc.material = this.shockDiscMat;
 
-          entry = { torus, disc };
+          entry = { torus, innerRing, disc };
         } else {
           entry.torus.setEnabled(true);
+          entry.innerRing.setEnabled(true);
           entry.disc.setEnabled(true);
         }
         this.shockwavePool.set(sw.id, entry);
       }
-      entry.torus.position.set(sw.pos.x, sw.pos.y + 0.22, sw.pos.z);
-      entry.torus.scaling.set(sw.radius, 1.2, sw.radius);
-      entry.disc.position.set(sw.pos.x, sw.pos.y + 0.12, sw.pos.z);
+      const lifeNorm = Math.max(0, Math.min(1, sw.life / Math.max(0.01, sw.maxLife)));
+      const fadeVis = Math.min(1, lifeNorm * 2.2);
+      const pulse = 1.0 + Math.sin(elapsed * 26) * 0.16;
+      entry.torus.position.set(sw.pos.x, sw.pos.y + 0.42, sw.pos.z);
+      entry.torus.scaling.set(sw.radius, 1.45 * fadeVis, sw.radius);
+      entry.torus.visibility = fadeVis;
+
+      const haloScale = (1.1 + (1 - lifeNorm) * 0.55) * pulse;
+      entry.innerRing.position.set(sw.pos.x, sw.pos.y + 0.72, sw.pos.z);
+      entry.innerRing.scaling.set(haloScale, 1.35 * fadeVis, haloScale);
+      entry.innerRing.visibility = fadeVis;
+
+      entry.disc.position.set(sw.pos.x, sw.pos.y + 0.24, sw.pos.z);
       entry.disc.scaling.set(sw.radius, sw.radius, 1);
+      entry.disc.visibility = fadeVis * 0.9;
     }
   }
 
@@ -3675,11 +4395,13 @@ export class BabylonCircuitWorldBuilder {
 
     for (const entry of this.shockwavePool.values()) {
       if (!entry.torus.isDisposed()) entry.torus.dispose();
+      if (!entry.innerRing.isDisposed()) entry.innerRing.dispose();
       if (!entry.disc.isDisposed()) entry.disc.dispose();
     }
     this.shockwavePool.clear();
     for (const entry of this.freeShockwaves) {
       if (!entry.torus.isDisposed()) entry.torus.dispose();
+      if (!entry.innerRing.isDisposed()) entry.innerRing.dispose();
       if (!entry.disc.isDisposed()) entry.disc.dispose();
     }
     this.freeShockwaves = [];
@@ -3725,6 +4447,17 @@ export class BabylonCircuitWorldBuilder {
     this.turbineRotors = [];
     this.pickupRingMats = {};
     this.pickupBodyMats = {};
+    this.homingMat = null;
+    this.straightRocketMat = null;
+    this.leaderMissileMat = null;
+    this.leaderGoldMat = null;
+    this.rocketFinMat = null;
+    this.rocketFlameMat = null;
+    this.bombBodyMat = null;
+    this.bombFuseMat = null;
+    this.bombBeaconMat = null;
+    this.oilPoolMat = null;
+    this.mudPoolMat = null;
 
     for (const n of this.nodes) if (!n.isDisposed()) n.dispose(false, false);
     this.nodes = [];

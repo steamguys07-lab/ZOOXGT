@@ -223,6 +223,9 @@ export function buildGarageStudioEnvironment(
       wallMat.dispose();
       backdropTex.dispose();
       for (const em of extraMats) em.dispose();
+      hemi.dispose();
+      keyLight.dispose();
+      rimLight.dispose();
     },
   };
 }

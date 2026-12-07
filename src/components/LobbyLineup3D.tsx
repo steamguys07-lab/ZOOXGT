@@ -3,7 +3,9 @@ import {
   ArcRotateCamera,
   Engine,
   Matrix,
+  Mesh,
   Scene,
+  StandardMaterial,
   Vector3,
 } from '@babylonjs/core';
 import { Crown } from 'lucide-react';
@@ -14,11 +16,17 @@ import {
   StudioPadSpec,
 } from '../game/babylonGarageStudio.ts';
 import {
+  createCarContactShadowMaterial,
+  createCarContactShadowMesh,
+  updateCarContactShadowSize,
+} from '../game/carShadow.ts';
+import {
   detectSoftwareGlCached,
   getEffectiveQuality,
   getMaxDprForQuality,
 } from '../game/qualityDetect.ts';
 import {
+  CarModelId,
   DEFAULT_CAR_CONFIG,
   DEFAULT_SKIN,
   GraphicsQuality,
@@ -107,9 +115,19 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
   const cameraRef = useRef<ArcRotateCamera | null>(null);
   const engineRef = useRef<Engine | null>(null);
   const studioRef = useRef<GarageStudioHandle | null>(null);
-  const rigsRef = useRef<Map<string, { rig: BabylonCarRig; cfgKey: string; targetSlot: SlotPos }>>(
-    new Map(),
-  );
+  const rigsRef = useRef<
+    Map<
+      string,
+      {
+        rig: BabylonCarRig;
+        shadow: Mesh;
+        modelId: CarModelId;
+        cfgKey: string;
+        targetSlot: SlotPos;
+      }
+    >
+  >(new Map());
+  const shadowMatsRef = useRef<{ wheel: StandardMaterial; hover: StandardMaterial } | null>(null);
   const labelDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const membersRef = useRef<RoomMember[]>(members);
   membersRef.current = members;
@@ -121,7 +139,7 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
         .map((m) => {
           const cfg = normalizeCarConfig(m.carConfig || DEFAULT_CAR_CONFIG);
           const skin = m.skin || DEFAULT_SKIN;
-          return `${m.playerId}:${cfg.modelId}:${cfg.bodyColor}:${cfg.paintFinish}:${cfg.wheelId}:${cfg.rimColor}:${cfg.spoilerId}:${cfg.decalId}:${cfg.trailId}:${skin.characterId}:${m.ready ? 1 : 0}`;
+          return `${m.playerId}:${cfg.modelId}:${cfg.bodyColor}:${cfg.paintFinish}:${cfg.wheelId}:${cfg.rimColor}:${cfg.spoilerId}:${cfg.decalId}:${cfg.trailId}:${skin.characterId}`;
         })
         .join('|'),
     [members],
@@ -162,6 +180,16 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
     scene.useRightHandedSystem = true;
     scene.skipPointerMovePicking = true;
     sceneRef.current = scene;
+    shadowMatsRef.current = {
+      wheel: createCarContactShadowMaterial(scene, 'lobby_car_sh_wheel_m', {
+        variant: 'wheel',
+        freeze: true,
+      }),
+      hover: createCarContactShadowMaterial(scene, 'lobby_car_sh_hover_m', {
+        variant: 'hover',
+        freeze: true,
+      }),
+    };
 
     const camera = new ArcRotateCamera(
       'lobby_lineup_cam',
@@ -231,6 +259,12 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
         entry.rig.root.position.x += (entry.targetSlot.x - entry.rig.root.position.x) * blend;
         entry.rig.root.position.z += (entry.targetSlot.z - entry.rig.root.position.z) * blend;
         entry.rig.root.rotation.y += (entry.targetSlot.rotY - entry.rig.root.rotation.y) * blend;
+        entry.shadow.position.set(
+          entry.rig.root.position.x,
+          -0.006,
+          entry.rig.root.position.z,
+        );
+        entry.shadow.rotation.y = entry.rig.root.rotation.y;
         entry.rig.updateState({
           speed: 0,
           steer: Math.sin(elapsed * 0.9 + entry.targetSlot.x) * 0.12,
@@ -284,8 +318,12 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
       canvas.removeEventListener('webglcontextlost', onContextLost);
       for (const entry of rigsRef.current.values()) {
         entry.rig.dispose();
+        if (!entry.shadow.isDisposed()) entry.shadow.dispose();
       }
       rigsRef.current.clear();
+      shadowMatsRef.current?.wheel.dispose();
+      shadowMatsRef.current?.hover.dispose();
+      shadowMatsRef.current = null;
       studioRef.current?.dispose();
       studioRef.current = null;
       scene.dispose();
@@ -344,6 +382,7 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
     for (const [id, entry] of rigsRef.current.entries()) {
       if (!activeIds.has(id)) {
         entry.rig.dispose();
+        if (!entry.shadow.isDisposed()) entry.shadow.dispose();
         rigsRef.current.delete(id);
       }
     }
@@ -359,6 +398,7 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
       let entry = rigsRef.current.get(mb.playerId);
       if (entry && entry.cfgKey !== cfgKey) {
         entry.rig.dispose();
+        if (!entry.shadow.isDisposed()) entry.shadow.dispose();
         rigsRef.current.delete(mb.playerId);
         entry = undefined;
       }
@@ -375,14 +415,28 @@ const LobbyLineup3DInner: React.FC<LobbyLineup3DProps> = ({
             lowDetail: effQuality === 'low',
           },
         );
-        rig.root.position.set(slot.x, 0.02, slot.z);
+        rig.root.position.set(slot.x, -0.008, slot.z);
         rig.root.rotation.y = slot.rotY;
         rig.root.scaling.setAll(carScale);
-        entry = { rig, cfgKey, targetSlot: slot };
+        const shMat =
+          cfg.modelId === 'hover_delorean'
+            ? shadowMatsRef.current!.hover
+            : shadowMatsRef.current!.wheel;
+        const shadow = createCarContactShadowMesh(
+          scene,
+          `lobby_sh_${mb.playerId}`,
+          cfg.modelId,
+          shMat,
+          carScale,
+        );
+        shadow.position.set(slot.x, -0.006, slot.z);
+        shadow.rotation.y = slot.rotY;
+        entry = { rig, shadow, modelId: cfg.modelId, cfgKey, targetSlot: slot };
         rigsRef.current.set(mb.playerId, entry);
       } else {
         entry.targetSlot = slot;
         entry.rig.root.scaling.setAll(carScale);
+        updateCarContactShadowSize(entry.shadow, entry.modelId, carScale, 1);
       }
     });
   }, [formationSignature, effQuality]);

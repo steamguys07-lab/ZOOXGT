@@ -652,12 +652,12 @@ const CarGridCard = React.memo(function CarGridCard({
         {rarityMeta.label}
       </span>
 
-      <div className={`flex items-center justify-center my-0.5 ${!isOwned ? 'opacity-55 grayscale-[25%]' : ''}`}>
+      <div className={`w-full px-1 flex items-center justify-center my-0.5 ${!isOwned ? 'opacity-55 grayscale-[25%]' : ''}`}>
         <CarThumbnailImg
           modelId={model.id}
           bodyColor={model.accentColor}
           paintFinish="gloss"
-          className="w-16 h-9 sm:w-18 sm:h-10 compact-h:w-14 compact-h:h-8 object-contain drop-shadow-[0_3px_6px_rgba(0,0,0,0.45)]"
+          className="w-full max-w-[78px] h-10 sm:h-11 compact-h:h-8 object-contain drop-shadow-[0_3px_6px_rgba(0,0,0,0.45)]"
         />
       </div>
 

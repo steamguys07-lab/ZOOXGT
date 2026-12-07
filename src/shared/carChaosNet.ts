@@ -1,15 +1,20 @@
+import { setCircuitTrack } from './circuitMap.ts';
 import type {
+  CarBombKind,
   CarBombState,
   CarChaosMatchState,
+  CarChaosRaceFormat,
   CarConfig,
   CarItemBoxState,
   CarLightningStrikeState,
   CarPowerupKind,
+  CarProjectileKind,
   CarProjectileState,
   CarShockwaveState,
   CarStandingEntry,
   CharacterSkin,
   CircuitTimeOfDay,
+  CircuitTrackId,
   CircuitWeather,
   GameEvent,
   MatchSnapshot,
@@ -35,6 +40,10 @@ const POWERUP_TO_CODE: Record<CarPowerupKind, number> = {
   shockwave: 4,
   wrench: 5,
   shield: 6,
+  triple_missile: 7,
+  leader_missile: 8,
+  oil_slick: 9,
+  mud_trap: 10,
 };
 
 const CODE_TO_POWERUP: CarPowerupKind[] = [
@@ -45,6 +54,34 @@ const CODE_TO_POWERUP: CarPowerupKind[] = [
   'shockwave',
   'wrench',
   'shield',
+  'triple_missile',
+  'leader_missile',
+  'oil_slick',
+  'mud_trap',
+];
+
+const PROJ_KIND_TO_CODE: Record<CarProjectileKind, number> = {
+  homing_missile: 0,
+  straight_rocket: 1,
+  leader_missile: 2,
+};
+
+const CODE_TO_PROJ_KIND: CarProjectileKind[] = [
+  'homing_missile',
+  'straight_rocket',
+  'leader_missile',
+];
+
+const BOMB_KIND_TO_CODE: Record<CarBombKind, number> = {
+  bomb: 0,
+  oil_slick: 1,
+  mud_trap: 2,
+};
+
+const CODE_TO_BOMB_KIND: CarBombKind[] = [
+  'bomb',
+  'oil_slick',
+  'mud_trap',
 ];
 
 const r3 = (v: number): number => Math.round(v * 1000) / 1000;
@@ -57,6 +94,8 @@ export interface CarWireTail {
   t?: number;   // carTurboTimer
   sh?: number;  // carShieldTimer
   sl?: number;  // carSlowTimer
+  os?: number;  // carOilSpinTimer
+  od?: number;  // carOilSpinDir (-1 | 1)
   rp?: number;  // carRepairTimer
   iv?: number;  // carInvulnTimer
   gs?: number;  // carGearShiftTimer
@@ -78,7 +117,7 @@ export type CarWireTuple = [
   number, // 7: yaw
   number, // 8: yawVel
   number, // 9: speed
-  number, // 10: flags bitmask (grounded=1, connected=2, drifting=4, onMud=8, onShortcut=16, finished=32)
+  number, // 10: flags bitmask (grounded=1, connected=2, drifting=4, onMud=8, onShortcut=16, finished=32, eliminated=64)
   number, // 11: hp
   number, // 12: gear
   number, // 13: steerAngle
@@ -97,8 +136,8 @@ export type CarWireTuple = [
 ];
 
 export type BoxWireTuple = [number, number, number]; // [active 0|1, kindCode, respawnTimer]
-export type ProjWireTuple = [string, string, string | null, number, number, number, number, number, number];
-export type BombWireTuple = [string, string, number, number, number, number];
+export type ProjWireTuple = [string, string, string | null, number, number, number, number, number, number, number];
+export type BombWireTuple = [string, string, number, number, number, number, number];
 export type LightningWireTuple = [string, string, number, number, number, number, number, number, number];
 export type ShockwaveWireTuple = [string, string, number, number, number, number, number, number, number];
 
@@ -113,6 +152,9 @@ export interface CarChaosWirePacket {
   sw?: ShockwaveWireTuple[];
   ev?: GameEvent[];
   n?: string;
+  iv?: string[];
+  ir?: number;
+  ko?: [number, number, string | null]; // [knockoutTimerMs, knockoutRound, lastEliminatedName]
 }
 
 export interface CompactInputPacket {
@@ -138,6 +180,9 @@ export interface CarChaosWireCache {
   introDurationMs: number;
   weather?: CircuitWeather;
   timeOfDay?: CircuitTimeOfDay;
+  trackId?: CircuitTrackId;
+  raceFormat?: CarChaosRaceFormat;
+  knockoutIntervalSec?: number;
   roster: Map<string, CarChaosRosterEntry>;
   itemBoxes: CarItemBoxState[];
 }
@@ -161,6 +206,14 @@ export function updateWireCacheFromSnapshot(
   if (typeof cc.introDurationMs === 'number') cache.introDurationMs = cc.introDurationMs;
   if (cc.weather) cache.weather = cc.weather;
   if (cc.timeOfDay) cache.timeOfDay = cc.timeOfDay;
+  if (cc.trackId) {
+    cache.trackId = cc.trackId;
+    setCircuitTrack(cc.trackId);
+  }
+  if (cc.raceFormat) cache.raceFormat = cc.raceFormat;
+  if (typeof cc.knockoutIntervalSec === 'number') {
+    cache.knockoutIntervalSec = cc.knockoutIntervalSec;
+  }
   for (const p of snap.players) {
     const prev = cache.roster.get(p.playerId);
     cache.roster.set(p.playerId, {
@@ -194,7 +247,8 @@ export function encodeCarChaosWireSnapshot(
       (pl.carDrifting ? 4 : 0) |
       (pl.onMud ? 8 : 0) |
       (pl.carOnShortcut ? 16 : 0) |
-      (pl.finished ? 32 : 0);
+      (pl.finished ? 32 : 0) |
+      (pl.carEliminated ? 64 : 0);
 
     const tail: CarWireTail = {};
     let hasTail = false;
@@ -203,6 +257,11 @@ export function encodeCarChaosWireSnapshot(
     if ((pl.carTurboTimer ?? 0) > 0) { tail.t = r3(pl.carTurboTimer!); hasTail = true; }
     if ((pl.carShieldTimer ?? 0) > 0) { tail.sh = r2(pl.carShieldTimer!); hasTail = true; }
     if ((pl.carSlowTimer ?? 0) > 0) { tail.sl = r3(pl.carSlowTimer!); hasTail = true; }
+    if ((pl.carOilSpinTimer ?? 0) > 0) {
+      tail.os = r3(pl.carOilSpinTimer!);
+      tail.od = pl.carOilSpinDir ?? 1;
+      hasTail = true;
+    }
     if ((pl.carRepairTimer ?? 0) > 0) { tail.rp = r2(pl.carRepairTimer!); hasTail = true; }
     if ((pl.carInvulnTimer ?? 0) > 0) { tail.iv = r2(pl.carInvulnTimer!); hasTail = true; }
     if ((pl.carGearShiftTimer ?? 0) > 0) { tail.gs = r3(pl.carGearShiftTimer!); hasTail = true; }
@@ -282,6 +341,7 @@ export function encodeCarChaosWireSnapshot(
       r3(pr.yaw),
       r1(pr.speed),
       r2(pr.life),
+      PROJ_KIND_TO_CODE[pr.kind] ?? 0,
     ]);
   }
   if (cc.bombs.length > 0) {
@@ -292,6 +352,7 @@ export function encodeCarChaosWireSnapshot(
       r3(bm.pos.y),
       r3(bm.pos.z),
       r2(bm.armTimer),
+      BOMB_KIND_TO_CODE[bm.kind || 'bomb'] ?? 0,
     ]);
   }
   if (cc.lightningStrikes.length > 0) {
@@ -322,6 +383,17 @@ export function encodeCarChaosWireSnapshot(
   }
   if (snap.events.length > 0) pkt.ev = snap.events;
   if (personalNotice) pkt.n = personalNotice;
+  if (snap.status === 'intro') {
+    if (cc.introSkipVotes && cc.introSkipVotes.length > 0) pkt.iv = cc.introSkipVotes;
+    if (typeof cc.introSkipRequired === 'number') pkt.ir = cc.introSkipRequired;
+  }
+  if (cc.raceFormat === 'knockout') {
+    pkt.ko = [
+      Math.max(0, Math.round(cc.knockoutTimerMs ?? 0)),
+      cc.knockoutRound ?? 1,
+      cc.lastEliminatedName ?? null,
+    ];
+  }
 
   return pkt;
 }
@@ -353,6 +425,7 @@ export function decodeCarChaosWireSnapshot(
     const tail = row[25];
     const destroyedTimer = tail?.d ?? 0;
     const finished = (flags & 32) !== 0;
+    const eliminated = (flags & 64) !== 0;
     const finishTimeMs = tail?.ft ?? null;
     const ackSeq = row[23];
     const qDepth = row[24];
@@ -393,6 +466,8 @@ export function decodeCarChaosWireSnapshot(
       carTurboTimer: tail?.t ?? 0,
       carShieldTimer: tail?.sh ?? 0,
       carSlowTimer: tail?.sl ?? 0,
+      carOilSpinTimer: tail?.os ?? 0,
+      carOilSpinDir: tail?.od ?? 1,
       carHitTimer: tail?.h ?? 0,
       carRepairTimer: tail?.rp ?? 0,
       carDestroyedTimer: destroyedTimer,
@@ -403,6 +478,7 @@ export function decodeCarChaosWireSnapshot(
       carRank: row[20],
       carProgress: row[21],
       carFinished: finished,
+      carEliminated: eliminated || undefined,
       carFinishTimeMs: finishTimeMs,
       carFinishOrder: tail?.fo,
       isBot: meta?.isBot || undefined,
@@ -436,6 +512,7 @@ export function decodeCarChaosWireSnapshot(
       rank: pl.carRank ?? 1,
       lap: pl.carLap ?? 1,
       finished: pl.finished,
+      eliminated: Boolean(pl.carEliminated),
       finishTimeMs: pl.finishTimeMs,
       carHp: pl.carHp ?? 100,
       destroyed: (pl.carDestroyedTimer ?? 0) > 0,
@@ -447,7 +524,7 @@ export function decodeCarChaosWireSnapshot(
 
   const projectiles: CarProjectileState[] = (pkt.pr || []).map((pr) => ({
     id: pr[0],
-    kind: 'homing_missile',
+    kind: CODE_TO_PROJ_KIND[pr[9] ?? 0] ?? 'homing_missile',
     ownerId: pr[1],
     targetId: pr[2],
     pos: { x: pr[3], y: pr[4], z: pr[5] },
@@ -458,6 +535,7 @@ export function decodeCarChaosWireSnapshot(
 
   const bombs: CarBombState[] = (pkt.bm || []).map((bm) => ({
     id: bm[0],
+    kind: CODE_TO_BOMB_KIND[bm[6] ?? 0] ?? 'bomb',
     ownerId: bm[1],
     pos: { x: bm[2], y: bm[3], z: bm[4] },
     armTimer: bm[5],
@@ -488,8 +566,15 @@ export function decodeCarChaosWireSnapshot(
     timeRemainingMs,
     finishCountdownMs: finishCountdownRaw < 0 ? null : finishCountdownRaw,
     winnerPlayerId,
+    raceFormat: pkt.ko ? 'knockout' : (cache.raceFormat || 'standard'),
+    knockoutIntervalSec: cache.knockoutIntervalSec,
+    knockoutTimerMs: pkt.ko ? pkt.ko[0] : undefined,
+    knockoutRound: pkt.ko ? pkt.ko[1] : undefined,
+    lastEliminatedName: pkt.ko ? pkt.ko[2] : undefined,
     introElapsedMs,
     introDurationMs: cache.introDurationMs,
+    introSkipVotes: pkt.iv,
+    introSkipRequired: pkt.ir,
     itemBoxes: cache.itemBoxes,
     projectiles,
     bombs,
@@ -498,6 +583,7 @@ export function decodeCarChaosWireSnapshot(
     standings,
     weather: cache.weather,
     timeOfDay: cache.timeOfDay,
+    trackId: cache.trackId,
     personalNotice: pkt.n,
     lastProcessedSeq,
     simStep,

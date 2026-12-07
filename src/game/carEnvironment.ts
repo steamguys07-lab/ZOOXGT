@@ -10,6 +10,7 @@ import { Constants, RawCubeTexture, Scene } from '@babylonjs/core';
  */
 
 const cache = new WeakMap<Scene, RawCubeTexture>();
+const faceBufferCache = new Map<number, Uint8Array[]>();
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -79,9 +80,9 @@ function envColor(dx: number, dy: number, dz: number): [number, number, number] 
   return [clamp01(r), clamp01(g), clamp01(b)];
 }
 
-export function getCarEnvironment(scene: Scene, size = 64): RawCubeTexture {
-  const cached = cache.get(scene);
-  if (cached) return cached;
+function getOrBuildFaces(size: number): Uint8Array[] {
+  const existing = faceBufferCache.get(size);
+  if (existing) return existing;
 
   const faces: Uint8Array[] = [];
   for (let f = 0; f < 6; f++) {
@@ -121,7 +122,15 @@ export function getCarEnvironment(scene: Scene, size = 64): RawCubeTexture {
     }
     faces.push(data);
   }
+  faceBufferCache.set(size, faces);
+  return faces;
+}
 
+export function getCarEnvironment(scene: Scene, size = 64): RawCubeTexture {
+  const cached = cache.get(scene);
+  if (cached) return cached;
+
+  const faces = getOrBuildFaces(size);
   const tex = new RawCubeTexture(
     scene,
     faces,

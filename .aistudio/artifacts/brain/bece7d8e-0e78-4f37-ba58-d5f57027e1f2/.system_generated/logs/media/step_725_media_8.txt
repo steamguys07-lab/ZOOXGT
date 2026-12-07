@@ -1,0 +1,1404 @@
+export type WorldId = 'island' | 'lab' | 'complex' | 'circuit';
+
+export type BiomeId =
+  | 'port'
+  | 'jungle'
+  | 'factory'
+  | 'caves'
+  | 'volcano'
+  | 'bridges'
+  | 'arena';
+
+export type RoomMode =
+  | 'race2'
+  | 'race3'
+  | 'race4'
+  | 'infection4'
+  | 'infection6'
+  | 'infection8'
+  | 'hideseek4'
+  | 'hideseek6'
+  | 'hideseek8'
+  | 'carchaos4'
+  | 'carchaos6'
+  | 'carchaos8';
+
+export type GameMode =
+  | 'solo_race'
+  | RoomMode
+  | 'private'
+  | 'public'
+  | 'training'
+  | 'timetrial'
+  | 'infection'
+  | 'hideseek'
+  | 'carchaos';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export type DriveControlStyle = 'joystick' | 'arrows';
+
+export type InfectionRole = 'survivor' | 'infected' | 'unknown';
+
+export interface InfectionSettings {
+  durationMinutes: 3 | 5 | 7;
+  initialInfectedCount: 1 | 2;
+  infectCooldownSec: number;
+  survivorSpeed: number;
+  infectedSpeed: number;
+  toolCooldownSec: number;
+  objectiveCount: number;
+}
+
+export const DEFAULT_INFECTION_SETTINGS: InfectionSettings = {
+  durationMinutes: 5,
+  initialInfectedCount: 1,
+  infectCooldownSec: 8,
+  survivorSpeed: 1.0,
+  infectedSpeed: 1.05,
+  toolCooldownSec: 20,
+  objectiveCount: 4,
+};
+
+export type HideSeekRole = 'seeker' | 'hider';
+export type HideSeekPhase = 'hiding' | 'hunting' | 'finished';
+
+export type HidingSpotKind =
+  | 'wardrobe'
+  | 'locker'
+  | 'crate'
+  | 'container'
+  | 'chest'
+  | 'closet'
+  | 'alcove';
+
+export interface HideSeekSettings {
+  durationMinutes: 3 | 5 | 7;
+  hideTimeSec: 10 | 15 | 20;
+  seekerSpeed: number;
+  hiderSpeed: number;
+  seekerFlashlightRadius: number;
+  hiderFlashlightRadius: number;
+  lightIntensity: number;
+  darknessIntensity: number;
+  lightSoftness: number;
+  captureCooldownSec: number;
+  initialSeekerCount: 1 | 2;
+}
+
+export const DEFAULT_HIDESEEK_SETTINGS: HideSeekSettings = {
+  durationMinutes: 5,
+  hideTimeSec: 15,
+  seekerSpeed: 1.06,
+  hiderSpeed: 1.0,
+  seekerFlashlightRadius: 8.5,
+  hiderFlashlightRadius: 8.5,
+  lightIntensity: 1.35,
+  darknessIntensity: 0.96,
+  lightSoftness: 0.55,
+  captureCooldownSec: 3,
+  initialSeekerCount: 1,
+};
+
+export interface HidingSpotState {
+  id: string;
+  kind: HidingSpotKind;
+  label: string;
+  roomName: string;
+  pos: Vec3;
+  occupied: boolean;
+  occupiedByMe?: boolean;
+  animTimer: number;
+  cooldownTimer: number;
+}
+
+export interface HideSeekDoorState {
+  id: string;
+  kind: 'auto' | 'lockdown';
+  pos: Vec3;
+  size: Vec3;
+  open: boolean;
+}
+
+export interface HideSeekMatchState {
+  phase: HideSeekPhase;
+  hideCountdownSec: number;
+  timeRemainingMs: number;
+  totalDurationMs: number;
+  aliveHiders: number;
+  capturedCount: number;
+  totalHiders: number;
+  seekerCount: number;
+  winnerFaction: 'seeker' | 'hiders' | null;
+  winReason: string;
+  currentRoomName: string;
+  flashlightRadius: number;
+  lightIntensity: number;
+  darknessIntensity: number;
+  lightSoftness: number;
+  doors: HideSeekDoorState[];
+  hidingSpots: HidingSpotState[];
+  canCaptureTarget: boolean;
+  nearbyHidingSpot: {
+    id: string;
+    kind: HidingSpotKind;
+    label: string;
+    occupied: boolean;
+    cooldown: number;
+  } | null;
+  personalNotice?: string;
+  revealedRoles?: Record<string, HideSeekRole>;
+}
+
+// ============================================================================
+// CAR CHAOS – ARCADE MULTIPLAYER RACING TYPES
+// ============================================================================
+
+export type CarModelId =
+  | 'race'
+  | 'race_future'
+  | 'sedan_sports'
+  | 'hatchback_sports'
+  | 'suv'
+  | 'truck'
+  | 'kart'
+  | 'police';
+
+export type CarRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export interface CarStats {
+  speed: number;        // 1..5 Velocità
+  grip: number;         // 1..5 Tenuta di strada
+  difficulty: number;   // 1..5 Difficoltà di guida
+  acceleration: number; // 1..5 Accelerazione
+}
+
+export const CAR_RARITY_META: Record<
+  CarRarity,
+  { label: string; bg: string; border: string; text: string; glow: string }
+> = {
+  common: {
+    label: 'Comune',
+    bg: '#475569',
+    border: '#CBD5E1',
+    text: '#F8FAFC',
+    glow: 'rgba(203, 213, 225, 0.35)',
+  },
+  uncommon: {
+    label: 'Non Comune',
+    bg: '#15803D',
+    border: '#4ADE80',
+    text: '#ECFDF5',
+    glow: 'rgba(74, 222, 128, 0.4)',
+  },
+  rare: {
+    label: 'Rara',
+    bg: '#1D4ED8',
+    border: '#38BDF8',
+    text: '#EFF6FF',
+    glow: 'rgba(56, 189, 248, 0.45)',
+  },
+  epic: {
+    label: 'Epica',
+    bg: '#7E22CE',
+    border: '#C084FC',
+    text: '#FAF5FF',
+    glow: 'rgba(192, 132, 252, 0.5)',
+  },
+  legendary: {
+    label: 'Leggendaria',
+    bg: '#C2410C',
+    border: '#FACC15',
+    text: '#FEF9C3',
+    glow: 'rgba(250, 204, 21, 0.55)',
+  },
+};
+
+export type CarWheelId = 'default' | 'racing' | 'truck' | 'future' | 'dark';
+export type CarSpoilerId = 'none' | 'street' | 'gt_wing' | 'turbo_blade';
+export type CarDecalId =
+  | 'none'
+  | 'stripes'
+  | 'flames'
+  | 'bolt'
+  | 'checkers'
+  | 'star'
+  | 'tribal'
+  | 'number'
+  | 'speed'
+  | 'hex';
+export type CarTrailId =
+  | 'smoke'
+  | 'nitro_blue'
+  | 'fire'
+  | 'electric'
+  | 'rainbow'
+  | 'sparks'
+  | 'toxic'
+  | 'ice';
+export type CarPaintFinish =
+  | 'gloss'
+  | 'metallic'
+  | 'chrome'
+  | 'matte'
+  | 'pearlescent'
+  | 'neon_carbon'
+  | 'galaxy'
+  | 'camo'
+  | 'spectraflame'
+  | 'holo'
+  | 'fire_fade';
+
+export interface CarConfig {
+  modelId: CarModelId;
+  bodyColor: string;
+  paintFinish: CarPaintFinish;
+  wheelId: CarWheelId;
+  rimColor: string;
+  spoilerId: CarSpoilerId;
+  decalId: CarDecalId;
+  trailId: CarTrailId;
+}
+
+export const DEFAULT_CAR_CONFIG: CarConfig = {
+  modelId: 'race',
+  bodyColor: '#EF4444',
+  paintFinish: 'gloss',
+  wheelId: 'racing',
+  rimColor: '#FACC15',
+  spoilerId: 'gt_wing',
+  decalId: 'stripes',
+  trailId: 'nitro_blue',
+};
+
+export interface CarModelDef {
+  id: CarModelId;
+  name: string;
+  modelUrl: string;
+  tagline: string;
+  accentColor: string;
+  rarity: CarRarity;
+  price: number;
+  stats: CarStats;
+}
+
+export const CAR_MODELS: CarModelDef[] = [
+  {
+    id: 'race',
+    name: 'Turbo Formula',
+    modelUrl: '/models/cars/race.glb',
+    tagline: 'Aerodinamica da pista',
+    accentColor: '#EF4444',
+    rarity: 'uncommon',
+    price: 0,
+    stats: { speed: 4, grip: 4, difficulty: 3, acceleration: 3 },
+  },
+  {
+    id: 'hatchback_sports',
+    name: 'Rally Sprint',
+    modelUrl: '/models/cars/hatchback-sports.glb',
+    tagline: 'Scattante nelle curve',
+    accentColor: '#22C55E',
+    rarity: 'common',
+    price: 0,
+    stats: { speed: 3, grip: 4, difficulty: 2, acceleration: 4 },
+  },
+  {
+    id: 'kart',
+    name: 'Mega Kart',
+    modelUrl: '/models/cars/kart-ooli.glb',
+    tagline: 'Leggero e agilissimo',
+    accentColor: '#EC4899',
+    rarity: 'common',
+    price: 100,
+    stats: { speed: 2, grip: 5, difficulty: 1, acceleration: 5 },
+  },
+  {
+    id: 'sedan_sports',
+    name: 'Coupé GT',
+    modelUrl: '/models/cars/sedan-sports.glb',
+    tagline: 'Equilibrio e derapata',
+    accentColor: '#F59E0B',
+    rarity: 'uncommon',
+    price: 150,
+    stats: { speed: 4, grip: 3, difficulty: 2, acceleration: 4 },
+  },
+  {
+    id: 'suv',
+    name: 'Baja 4x4',
+    modelUrl: '/models/cars/suv.glb',
+    tagline: 'Robusto sugli urti',
+    accentColor: '#3B82F6',
+    rarity: 'rare',
+    price: 190,
+    stats: { speed: 3, grip: 5, difficulty: 2, acceleration: 2 },
+  },
+  {
+    id: 'police',
+    name: 'Interceptor',
+    modelUrl: '/models/cars/police.glb',
+    tagline: 'Pattuglia ad alta velocità',
+    accentColor: '#6366F1',
+    rarity: 'rare',
+    price: 240,
+    stats: { speed: 5, grip: 3, difficulty: 4, acceleration: 4 },
+  },
+  {
+    id: 'truck',
+    name: 'Monster Pick-Up',
+    modelUrl: '/models/cars/truck.glb',
+    tagline: 'Peso massimo arcade',
+    accentColor: '#F97316',
+    rarity: 'epic',
+    price: 280,
+    stats: { speed: 4, grip: 2, difficulty: 4, acceleration: 2 },
+  },
+  {
+    id: 'race_future',
+    name: 'Cyber Dart',
+    modelUrl: '/models/cars/race-future.glb',
+    tagline: 'Prototipo futuristico',
+    accentColor: '#06B6D4',
+    rarity: 'legendary',
+    price: 360,
+    stats: { speed: 5, grip: 4, difficulty: 5, acceleration: 5 },
+  },
+];
+
+/** Candy / Spectraflame style swatch for the colour picker. */
+function candySwatch(hex: string): string {
+  return `linear-gradient(135deg, color-mix(in srgb, ${hex} 55%, white) 0%, ${hex} 42%, color-mix(in srgb, ${hex} 62%, black) 100%)`;
+}
+
+export const CAR_BODY_COLORS: {
+  id: string;
+  hex: string;
+  name: string;
+  special?: boolean;
+  swatch?: string;
+}[] = [
+  { id: 'red', hex: '#EF4444', name: 'Rosso Fuoco', swatch: candySwatch('#EF4444') },
+  { id: 'blue', hex: '#2563EB', name: 'Blu Elettrico', swatch: candySwatch('#2563EB') },
+  { id: 'amber', hex: '#F59E0B', name: 'Giallo Sole', swatch: candySwatch('#F59E0B') },
+  { id: 'emerald', hex: '#10B981', name: 'Verde Tossico', swatch: candySwatch('#10B981') },
+  { id: 'pink', hex: '#EC4899', name: 'Rosa Shock', swatch: candySwatch('#EC4899') },
+  { id: 'purple', hex: '#8B5CF6', name: 'Viola Neon', swatch: candySwatch('#8B5CF6') },
+  { id: 'cyan', hex: '#06B6D4', name: 'Ciano Turbo', swatch: candySwatch('#06B6D4') },
+  { id: 'orange', hex: '#F97316', name: 'Arancio Hot', swatch: candySwatch('#F97316') },
+  { id: 'white', hex: '#F8FAFC', name: 'Bianco Perla', swatch: candySwatch('#F8FAFC') },
+  { id: 'obsidian', hex: '#1E293B', name: 'Nero Pista', swatch: candySwatch('#1E293B') },
+  {
+    id: 'gold_rush',
+    hex: '#FBBF24',
+    name: 'Oro Spectra',
+    special: true,
+    swatch: 'linear-gradient(135deg, #FEF08A 0%, #F59E0B 50%, #92400E 100%)',
+  },
+  {
+    id: 'cosmic_indigo',
+    hex: '#4F46E5',
+    name: 'Indaco Nebula',
+    special: true,
+    swatch: 'linear-gradient(135deg, #38BDF8 0%, #6366F1 50%, #EC4899 100%)',
+  },
+];
+
+export const CAR_PAINT_FINISHES: {
+  id: CarPaintFinish;
+  name: string;
+  effectTag: string;
+  special: boolean;
+  previewCss: string;
+}[] = [
+  {
+    id: 'gloss',
+    name: 'Smalto Lucido',
+    effectTag: 'Classico da collezione',
+    special: false,
+    previewCss: 'linear-gradient(135deg, rgba(255,255,255,0.6) 0%, rgba(255,255,255,0.05) 55%, rgba(0,0,0,0.25) 100%)',
+  },
+  {
+    id: 'spectraflame',
+    name: 'Spectraflame',
+    effectTag: 'Candy trasparente + glitter',
+    special: true,
+    previewCss:
+      'radial-gradient(circle at 25% 25%, rgba(255,255,255,0.85) 0 8%, transparent 9%), linear-gradient(135deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0.35) 100%)',
+  },
+  {
+    id: 'metallic',
+    name: 'Metallizzata',
+    effectTag: 'Riflessi metallici',
+    special: false,
+    previewCss: 'linear-gradient(135deg, #E2E8F0 0%, rgba(100,116,139,0.8) 50%, #CBD5E1 100%)',
+  },
+  {
+    id: 'chrome',
+    name: 'Cromo Specchio',
+    effectTag: 'Effetto specchio',
+    special: true,
+    previewCss: 'linear-gradient(135deg, #FFFFFF 0%, #94A3B8 45%, #F8FAFC 75%, #475569 100%)',
+  },
+  {
+    id: 'matte',
+    name: 'Opaco Racing',
+    effectTag: 'Satinato da corsa',
+    special: false,
+    previewCss: 'linear-gradient(135deg, rgba(15,23,42,0.28) 0%, rgba(15,23,42,0.5) 100%)',
+  },
+  {
+    id: 'pearlescent',
+    name: 'Perla Iridescente',
+    effectTag: 'Cambia colore + aura',
+    special: true,
+    previewCss: 'linear-gradient(135deg, #38BDF8 0%, #F472B6 50%, #FACC15 100%)',
+  },
+  {
+    id: 'holo',
+    name: 'Ologramma',
+    effectTag: 'Arcobaleno olografico',
+    special: true,
+    previewCss: 'linear-gradient(120deg, #FF6AD5 0%, #94D0FF 30%, #8DF5C7 55%, #FFF68A 78%, #FF6AD5 100%)',
+  },
+  {
+    id: 'fire_fade',
+    name: 'Fuoco Sfumato',
+    effectTag: 'Fiamme sulle fiancate',
+    special: true,
+    previewCss: 'linear-gradient(0deg, #FFF27A 0%, #FF9F0A 30%, #FF4A12 55%, rgba(255,70,20,0) 100%)',
+  },
+  {
+    id: 'neon_carbon',
+    name: 'Carbonio Neon',
+    effectTag: 'Trama carbonio + glow',
+    special: true,
+    previewCss: 'repeating-linear-gradient(45deg, #0F172A 0 6px, #25314D 6px 12px)',
+  },
+  {
+    id: 'galaxy',
+    name: 'Galassia',
+    effectTag: 'Stelle e scintille in pista',
+    special: true,
+    previewCss: 'radial-gradient(circle at 30% 30%, #38BDF8, #6D28D9 45%, #090D16 100%)',
+  },
+  {
+    id: 'camo',
+    name: 'Racing Camo',
+    effectTag: 'Livrea geometrica',
+    special: true,
+    previewCss: 'linear-gradient(125deg, #334155 0 33%, #FACC15 33% 66%, #0F172A 66% 100%)',
+  },
+];
+
+export const CAR_WHEELS: { id: CarWheelId; name: string; desc: string; modelFile: string }[] = [
+  { id: 'racing', name: 'Da Corsa', desc: 'Slick con pinze rosse', modelFile: 'wheel-racing.glb' },
+  { id: 'default', name: 'Sportive', desc: 'Raggi sportivi lucidi', modelFile: 'wheel-default.glb' },
+  { id: 'truck', name: 'Fuoristrada', desc: 'Battistrada artigliato XL', modelFile: 'wheel-truck.glb' },
+  { id: 'future', name: 'Futuristiche', desc: 'Turbina aero luminosa', modelFile: 'wheel-racing.glb' },
+  { id: 'dark', name: 'Stealth Pro', desc: 'Cerchi scuri multi-raggio', modelFile: 'wheel-dark.glb' },
+];
+
+export const CAR_SPOILERS: { id: CarSpoilerId; name: string }[] = [
+  { id: 'none', name: 'Nessuno' },
+  { id: 'street', name: 'Codino Street' },
+  { id: 'gt_wing', name: 'Ala GT' },
+  { id: 'turbo_blade', name: 'Doppia Ala' },
+];
+
+export const CAR_DECALS: { id: CarDecalId; name: string }[] = [
+  { id: 'none', name: 'Pulita' },
+  { id: 'stripes', name: 'Strisce Racing' },
+  { id: 'flames', name: 'Fiamme Hot' },
+  { id: 'bolt', name: 'Fulmine' },
+  { id: 'checkers', name: 'Scacchi' },
+  { id: 'star', name: 'Stella Campione' },
+  { id: 'tribal', name: 'Tribale' },
+  { id: 'number', name: 'Numero 07' },
+  { id: 'speed', name: 'Linee Velocità' },
+  { id: 'hex', name: 'Esagoni' },
+];
+
+export const CAR_TRAILS: { id: CarTrailId; name: string; color: string }[] = [
+  { id: 'smoke', name: 'Fumo Burnout', color: '#E2E8F0' },
+  { id: 'nitro_blue', name: 'Nitro Blu', color: '#38BDF8' },
+  { id: 'fire', name: 'Fiamme Hot', color: '#F97316' },
+  { id: 'electric', name: 'Scia Elettrica', color: '#FACC15' },
+  { id: 'rainbow', name: 'Arcobaleno', color: '#EC4899' },
+  { id: 'sparks', name: 'Scintille', color: '#FBBF24' },
+  { id: 'toxic', name: 'Tossico', color: '#84CC16' },
+  { id: 'ice', name: 'Cristalli', color: '#A5F3FC' },
+];
+
+export function getCarModelDef(modelId?: string): CarModelDef {
+  return CAR_MODELS.find((m) => m.id === modelId) || CAR_MODELS[0];
+}
+
+export interface CarPhysicsSpec {
+  massKg: number;
+  engineForce: number;        // Longitudinal drive acceleration (m/s^2 at launch)
+  topSpeedMs: number;         // Realistic top speed on flat asphalt (m/s)
+  brakeForce: number;         // Progressive hydraulic braking deceleration (m/s^2)
+  reverseTopSpeedMs: number;  // Max reverse gear speed (m/s)
+  tireGrip: number;           // Lateral tire friction multiplier (0.85..1.20)
+  cornerStiffness: number;    // Lateral tire response stiffness
+  oversteerBias: number;      // Tail slip tendency on hard cornering / drift (0.15..0.55)
+  steerAuthority: number;     // Peak steering yaw rate scale
+  yawDamping: number;         // Rotational self-aligning stability
+  suspStiffness: number;      // Vertical suspension spring constant
+  suspDamping: number;        // Vertical suspension damper
+  maxRollRad: number;         // Lateral weight transfer body roll cap
+  maxPitchRad: number;        // Longitudinal weight transfer squat/dive cap
+  collisionMassFactor: number;// Ramming / impact momentum multiplier
+}
+
+export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
+  race: {
+    massKg: 780,
+    engineForce: 22.5,
+    topSpeedMs: 30.8,
+    brakeForce: 34.0,
+    reverseTopSpeedMs: 10.5,
+    tireGrip: 1.14,
+    cornerStiffness: 11.4,
+    oversteerBias: 0.25,
+    steerAuthority: 2.34,
+    yawDamping: 8.8,
+    suspStiffness: 155,
+    suspDamping: 18,
+    maxRollRad: 0.068,
+    maxPitchRad: 0.048,
+    collisionMassFactor: 0.88,
+  },
+  hatchback_sports: {
+    massKg: 1080,
+    engineForce: 24.5,
+    topSpeedMs: 28.8,
+    brakeForce: 33.0,
+    reverseTopSpeedMs: 10.2,
+    tireGrip: 1.12,
+    cornerStiffness: 10.8,
+    oversteerBias: 0.22,
+    steerAuthority: 2.42,
+    yawDamping: 9.0,
+    suspStiffness: 138,
+    suspDamping: 16.5,
+    maxRollRad: 0.095,
+    maxPitchRad: 0.062,
+    collisionMassFactor: 0.96,
+  },
+  kart: {
+    massKg: 460,
+    engineForce: 27.5,
+    topSpeedMs: 27.2,
+    brakeForce: 37.0,
+    reverseTopSpeedMs: 9.8,
+    tireGrip: 1.24,
+    cornerStiffness: 12.8,
+    oversteerBias: 0.16,
+    steerAuthority: 2.64,
+    yawDamping: 10.0,
+    suspStiffness: 175,
+    suspDamping: 20,
+    maxRollRad: 0.052,
+    maxPitchRad: 0.04,
+    collisionMassFactor: 0.68,
+  },
+  sedan_sports: {
+    massKg: 1320,
+    engineForce: 24.0,
+    topSpeedMs: 30.6,
+    brakeForce: 32.0,
+    reverseTopSpeedMs: 10.4,
+    tireGrip: 1.01,
+    cornerStiffness: 9.8,
+    oversteerBias: 0.34,
+    steerAuthority: 2.32,
+    yawDamping: 8.1,
+    suspStiffness: 132,
+    suspDamping: 16,
+    maxRollRad: 0.1,
+    maxPitchRad: 0.065,
+    collisionMassFactor: 1.06,
+  },
+  suv: {
+    massKg: 1880,
+    engineForce: 20.5,
+    topSpeedMs: 28.5,
+    brakeForce: 30.0,
+    reverseTopSpeedMs: 10.0,
+    tireGrip: 1.16,
+    cornerStiffness: 10.6,
+    oversteerBias: 0.19,
+    steerAuthority: 2.16,
+    yawDamping: 9.2,
+    suspStiffness: 116,
+    suspDamping: 14.5,
+    maxRollRad: 0.128,
+    maxPitchRad: 0.075,
+    collisionMassFactor: 1.32,
+  },
+  police: {
+    massKg: 1460,
+    engineForce: 25.5,
+    topSpeedMs: 32.4,
+    brakeForce: 33.5,
+    reverseTopSpeedMs: 11.2,
+    tireGrip: 1.0,
+    cornerStiffness: 10.0,
+    oversteerBias: 0.35,
+    steerAuthority: 2.3,
+    yawDamping: 8.0,
+    suspStiffness: 140,
+    suspDamping: 17,
+    maxRollRad: 0.098,
+    maxPitchRad: 0.064,
+    collisionMassFactor: 1.18,
+  },
+  truck: {
+    massKg: 2350,
+    engineForce: 19.6,
+    topSpeedMs: 29.8,
+    brakeForce: 28.5,
+    reverseTopSpeedMs: 9.8,
+    tireGrip: 0.92,
+    cornerStiffness: 8.8,
+    oversteerBias: 0.31,
+    steerAuthority: 2.04,
+    yawDamping: 7.6,
+    suspStiffness: 104,
+    suspDamping: 13.5,
+    maxRollRad: 0.145,
+    maxPitchRad: 0.082,
+    collisionMassFactor: 1.54,
+  },
+  race_future: {
+    massKg: 920,
+    engineForce: 28.0,
+    topSpeedMs: 33.4,
+    brakeForce: 36.5,
+    reverseTopSpeedMs: 11.5,
+    tireGrip: 1.13,
+    cornerStiffness: 11.5,
+    oversteerBias: 0.29,
+    steerAuthority: 2.46,
+    yawDamping: 8.6,
+    suspStiffness: 162,
+    suspDamping: 19,
+    maxRollRad: 0.072,
+    maxPitchRad: 0.052,
+    collisionMassFactor: 0.98,
+  },
+};
+
+export function getCarPhysicsSpec(modelId?: string): CarPhysicsSpec {
+  if (modelId && modelId in CAR_PHYSICS_SPECS) {
+    return CAR_PHYSICS_SPECS[modelId as CarModelId];
+  }
+  return CAR_PHYSICS_SPECS.race;
+}
+
+export function normalizeCarConfig(raw?: Partial<CarConfig> | null): CarConfig {
+  const validModels = new Set(CAR_MODELS.map((m) => m.id));
+  const validWheels = new Set(CAR_WHEELS.map((w) => w.id));
+  const validSpoilers = new Set(CAR_SPOILERS.map((s) => s.id));
+  const validDecals = new Set(CAR_DECALS.map((d) => d.id));
+  const validTrails = new Set(CAR_TRAILS.map((t) => t.id));
+  const validFinishes = new Set(CAR_PAINT_FINISHES.map((f) => f.id));
+  const hexOk = (v: unknown) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+
+  return {
+    modelId: raw?.modelId && validModels.has(raw.modelId) ? raw.modelId : DEFAULT_CAR_CONFIG.modelId,
+    bodyColor: hexOk(raw?.bodyColor) ? raw!.bodyColor! : DEFAULT_CAR_CONFIG.bodyColor,
+    paintFinish:
+      raw?.paintFinish && validFinishes.has(raw.paintFinish)
+        ? raw.paintFinish
+        : DEFAULT_CAR_CONFIG.paintFinish,
+    wheelId: raw?.wheelId && validWheels.has(raw.wheelId) ? raw.wheelId : DEFAULT_CAR_CONFIG.wheelId,
+    rimColor: hexOk(raw?.rimColor) ? raw!.rimColor! : DEFAULT_CAR_CONFIG.rimColor,
+    spoilerId: raw?.spoilerId && validSpoilers.has(raw.spoilerId) ? raw.spoilerId : DEFAULT_CAR_CONFIG.spoilerId,
+    decalId: raw?.decalId && validDecals.has(raw.decalId) ? raw.decalId : DEFAULT_CAR_CONFIG.decalId,
+    trailId: raw?.trailId && validTrails.has(raw.trailId) ? raw.trailId : DEFAULT_CAR_CONFIG.trailId,
+  };
+}
+
+export type CarPowerupKind =
+  | 'homing_missile'
+  | 'lightning'
+  | 'turbo'
+  | 'shockwave'
+  | 'light_missile'
+  | 'wrench'
+  | 'shield';
+
+export const CAR_POWERUP_META: Record<
+  CarPowerupKind,
+  { name: string; short: string; color: string; desc: string }
+> = {
+  homing_missile: {
+    name: 'Missile',
+    short: 'Missile',
+    color: '#EF4444',
+    desc: 'Insegue un avversario e provoca danni pesanti',
+  },
+  lightning: {
+    name: 'Fulmine',
+    short: 'Fulmine',
+    color: '#FACC15',
+    desc: 'Colpisce la pista davanti al 1° in classifica',
+  },
+  turbo: {
+    name: 'Turbo',
+    short: 'Turbo',
+    color: '#38BDF8',
+    desc: 'Scatto ad alta velocità per alcuni secondi',
+  },
+  shockwave: {
+    name: 'Onda Elettrica',
+    short: 'Onda',
+    color: '#8B5CF6',
+    desc: 'Sbalza e rallenta le auto vicine',
+  },
+  light_missile: {
+    name: 'Missile Leggero',
+    short: 'Razzo',
+    color: '#F97316',
+    desc: 'Proiettile rapido lanciato in linea retta',
+  },
+  wrench: {
+    name: 'Chiave Inglese',
+    short: 'Ripara',
+    color: '#22C55E',
+    desc: 'Ripara subito parte dell’energia',
+  },
+  shield: {
+    name: 'Scudo',
+    short: 'Scudo',
+    color: '#06B6D4',
+    desc: 'Assorbe gli attacchi nemici per alcuni secondi',
+  },
+};
+
+export interface CarChaosSettings {
+  laps: 2 | 3 | 5;
+  durationMinutes: 3 | 5 | 7;
+}
+
+export const DEFAULT_CARCHAOS_SETTINGS: CarChaosSettings = {
+  laps: 3,
+  durationMinutes: 5,
+};
+
+export interface CarItemBoxState {
+  id: string;
+  pos: Vec3;
+  active: boolean;
+  respawnTimer: number;
+}
+
+export interface CarProjectileState {
+  id: string;
+  kind: 'homing_missile' | 'light_missile';
+  ownerId: string;
+  targetId?: string | null;
+  pos: Vec3;
+  yaw: number;
+  speed: number;
+  life: number;
+}
+
+export interface CarLightningStrikeState {
+  id: string;
+  ownerId: string;
+  pos: Vec3;
+  radius: number;
+  warnTimer: number;
+  activeTimer: number;
+  triggered: boolean;
+}
+
+export interface CarShockwaveState {
+  id: string;
+  ownerId: string;
+  pos: Vec3;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface CarStandingEntry {
+  playerId: string;
+  username: string;
+  rank: number;
+  lap: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  carHp: number;
+  destroyed: boolean;
+  carModelId: CarModelId;
+  bodyColor: string;
+  carConfig?: CarConfig;
+  skin?: CharacterSkin;
+}
+
+export interface CarChaosMatchState {
+  totalLaps: number;
+  timeRemainingMs: number;
+  finishCountdownMs: number | null;
+  winnerPlayerId: string | null;
+  itemBoxes: CarItemBoxState[];
+  projectiles: CarProjectileState[];
+  lightningStrikes: CarLightningStrikeState[];
+  shockwaves: CarShockwaveState[];
+  standings: CarStandingEntry[];
+  personalNotice?: string;
+  lastProcessedSeq?: Record<string, number>;
+}
+
+export type AnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'jump'
+  | 'fall'
+  | 'roll'
+  | 'slide'
+  | 'drive'
+  | 'drag'
+  | 'ko'
+  | 'attack'
+  | 'victory'
+  | 'defeat';
+
+export interface AnimalCharacterDef {
+  id: string;
+  name: string;
+  modelUrl: string;
+  price: number;
+  accentColor: string;
+  tagline: string;
+}
+
+export const ANIMAL_CHARACTERS: AnimalCharacterDef[] = [
+  {
+    id: 'fox',
+    name: 'Volpe Guizzo',
+    modelUrl: '/models/fox.glb',
+    price: 0,
+    accentColor: '#F97316',
+    tagline: 'Agile e scattante',
+  },
+  {
+    id: 'panda',
+    name: 'Panda Paffuto',
+    modelUrl: '/models/panda.glb',
+    price: 0,
+    accentColor: '#38BDF8',
+    tagline: 'Equilibrio perfetto',
+  },
+  {
+    id: 'bunny',
+    name: 'Coniglio Hop',
+    modelUrl: '/models/bunny.glb',
+    price: 0,
+    accentColor: '#EC4899',
+    tagline: 'Salti altissimi',
+  },
+  {
+    id: 'cat',
+    name: 'Gatto Scatto',
+    modelUrl: '/models/cat.glb',
+    price: 0,
+    accentColor: '#F59E0B',
+    tagline: 'Riflessi felini',
+  },
+  {
+    id: 'penguin',
+    name: 'Pinguino Flip',
+    modelUrl: '/models/penguin.glb',
+    price: 0,
+    accentColor: '#06B6D4',
+    tagline: 'Asso del ghiaccio',
+  },
+  {
+    id: 'koala',
+    name: 'Koala Chill',
+    modelUrl: '/models/koala.glb',
+    price: 120,
+    accentColor: '#8B5CF6',
+    tagline: 'Presa d’acciaio',
+  },
+  {
+    id: 'lion',
+    name: 'Leone Ruggi',
+    modelUrl: '/models/lion.glb',
+    price: 180,
+    accentColor: '#EAB308',
+    tagline: 'Cuore coraggioso',
+  },
+  {
+    id: 'tiger',
+    name: 'Tigre Blitz',
+    modelUrl: '/models/tiger.glb',
+    price: 240,
+    accentColor: '#EF4444',
+    tagline: 'Velocità pura',
+  },
+];
+
+export interface CharacterSkin {
+  characterId: string;
+  bodyColor: string;
+}
+
+export const DEFAULT_SKIN: CharacterSkin = {
+  characterId: 'fox',
+  bodyColor: '#F97316',
+};
+
+export function getAnimalDef(characterId?: string): AnimalCharacterDef {
+  return (
+    ANIMAL_CHARACTERS.find((a) => a.id === characterId) || ANIMAL_CHARACTERS[0]
+  );
+}
+
+export interface BattlePassTier {
+  tier: number;
+  pointsRequired: number;
+  rewardType: 'coins' | 'mystery_skin';
+  coinsAmount?: number;
+  label: string;
+}
+
+export const BATTLE_PASS_TIERS: BattlePassTier[] = [
+  { tier: 1, pointsRequired: 0, rewardType: 'coins', coinsAmount: 50, label: '+50 Monete' },
+  { tier: 2, pointsRequired: 20, rewardType: 'coins', coinsAmount: 75, label: '+75 Monete' },
+  { tier: 3, pointsRequired: 45, rewardType: 'mystery_skin', coinsAmount: 140, label: 'Skin Casuale' },
+  { tier: 4, pointsRequired: 75, rewardType: 'coins', coinsAmount: 100, label: '+100 Monete' },
+  { tier: 5, pointsRequired: 110, rewardType: 'coins', coinsAmount: 140, label: '+140 Monete' },
+  { tier: 6, pointsRequired: 150, rewardType: 'mystery_skin', coinsAmount: 160, label: 'Skin Casuale' },
+  { tier: 7, pointsRequired: 200, rewardType: 'coins', coinsAmount: 180, label: '+180 Monete' },
+  { tier: 8, pointsRequired: 260, rewardType: 'coins', coinsAmount: 240, label: '+240 Monete' },
+  { tier: 9, pointsRequired: 330, rewardType: 'mystery_skin', coinsAmount: 200, label: 'Skin Casuale' },
+  { tier: 10, pointsRequired: 410, rewardType: 'coins', coinsAmount: 350, label: '+350 Monete' },
+];
+
+export function getBattlePassPoints(profile: Pick<PlayerProfile, 'wins' | 'level' | 'matchesPlayed'>): number {
+  return profile.wins * 25 + Math.max(0, profile.level - 1) * 20 + profile.matchesPlayed * 5;
+}
+
+export interface ControlPos {
+  x: number;
+  y: number;
+}
+
+export interface ControlLayout {
+  joystick: ControlPos;
+  grab: ControlPos;
+  jump: ControlPos;
+}
+
+export const DEFAULT_CONTROL_LAYOUT: ControlLayout = {
+  joystick: { x: 0.16, y: 0.77 },
+  grab: { x: 0.71, y: 0.80 },
+  jump: { x: 0.87, y: 0.75 },
+};
+
+export interface PlayerProfile {
+  id: string;
+  username: string;
+  avatarColor: string;
+  level: number;
+  xp: number;
+  coins: number;
+  wins: number;
+  matchesPlayed: number;
+  revives: number;
+  bestTimes: Partial<Record<WorldId, number>>;
+  unlockedCosmetics: string[];
+  claimedPassTiers: number[];
+  equippedSkin: CharacterSkin;
+  equippedCar?: CarConfig;
+  isGuest?: boolean;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  worldId: WorldId;
+  mode: string;
+  teamName: string;
+  playerNames: string[];
+  timeMs: number;
+  createdAt: string;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type ObstacleKind =
+  | 'platform'
+  | 'wall'
+  | 'pillar'
+  | 'ice_zone'
+  | 'mud_zone'
+  | 'conveyor'
+  | 'sway_bridge'
+  | 'geyser'
+  | 'moving_platform'
+  | 'crumbling_tile'
+  | 'disappearing_platform'
+  | 'trampoline'
+  | 'pendulum'
+  | 'spinner'
+  | 'roller'
+  | 'fan'
+  | 'moving_wall'
+  | 'laser'
+  | 'auto_door'
+  | 'coop_door'
+  | 'coop_pad'
+  | 'cannon_ball'
+  | 'slide_ramp'
+  | 'revive_pad'
+  | 'checkpoint'
+  | 'finish';
+
+export interface ObstacleDef {
+  id: string;
+  kind: ObstacleKind;
+  biome?: BiomeId;
+  pos: Vec3;
+  size: Vec3;
+  color?: string;
+  accentColor?: string;
+  moveAxis?: 'x' | 'y' | 'z';
+  moveRange?: number;
+  moveSpeed?: number;
+  phase?: number;
+  spinSpeed?: number;
+  armLength?: number;
+  swingAngle?: number;
+  forceDir?: Vec3;
+  bounceForce?: number;
+  cyclePeriod?: number;
+  activeRatio?: number;
+  checkpointIndex?: number;
+  tiltZ?: number;
+  tiltX?: number;
+  doorId?: string;
+  padSide?: 'left' | 'right';
+  style?: string;
+}
+
+export interface WorldDef {
+  id: WorldId;
+  name: string;
+  subtitle: string;
+  panoramaTag: string;
+  themeColor: string;
+  skyTop: string;
+  skyBottom: string;
+  fogColor: string;
+  hazardY: number;
+  hazardType: 'void' | 'lava' | 'water' | 'abyss_ice';
+  ropeLength: number;
+  finishZ: number;
+  waypoints: Vec3[];
+  obstacles: ObstacleDef[];
+}
+
+export interface PlayerInput {
+  seq?: number;
+  moveX: number;
+  moveZ: number;
+  cameraYaw: number;
+  jump: boolean;
+  roll: boolean;
+  grab: boolean;
+  infect?: boolean;
+  knife?: boolean;
+  interact?: boolean;
+  capture?: boolean;
+  hide?: boolean;
+  exitHide?: boolean;
+  flashlightRadius?: number;
+  drift?: boolean;
+  useItem?: boolean;
+}
+
+export interface PlayerSimState {
+  playerId: string;
+  username: string;
+  teamId: number;
+  slotIndex: number;
+  skin: CharacterSkin;
+  pos: Vec3;
+  vel: Vec3;
+  yaw: number;
+  grounded: boolean;
+  onIce: boolean;
+  onMud?: boolean;
+  isKO: boolean;
+  koTimer: number;
+  animState: AnimState;
+  rollCooldown: number;
+  grabbing: boolean;
+  checkpointIndex: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  connected: boolean;
+  coyoteTimer: number;
+  jumpBuffer: number;
+  stumbleTimer: number;
+  // Infection mode fields (sanitized per viewer on server)
+  role?: InfectionRole;
+  alive?: boolean;
+  escaped?: boolean;
+  infectCooldown?: number;
+  knifeCooldown?: number;
+  infectChannelProgress?: number;
+  infectTargetId?: string | null;
+  interactProgress?: number;
+  attackTimer?: number;
+  // Hide & Seek mode fields (sanitized per viewer on server)
+  hsRole?: HideSeekRole;
+  hiddenSpotId?: string | null;
+  hideRemainingSec?: number;
+  hideMaxSec?: number;
+  captureCooldown?: number;
+  flashlightRadius?: number;
+  visibleToSeeker?: boolean;
+  // Car Chaos racing fields
+  carConfig?: CarConfig;
+  carHp?: number;
+  carMaxHp?: number;
+  carSpeed?: number;
+  carSteer?: number;
+  carDrifting?: boolean;
+  carTurboTimer?: number;
+  carShieldTimer?: number;
+  carSlowTimer?: number;
+  carHitTimer?: number;
+  carRepairTimer?: number;
+  carDestroyedTimer?: number;
+  carInvulnTimer?: number;
+  carHeldItem?: CarPowerupKind | null;
+  carLap?: number;
+  carRank?: number;
+  carProgress?: number;
+  carFinished?: boolean;
+  carFinishTimeMs?: number | null;
+  carPitch?: number;
+  carRoll?: number;
+  carSuspOffset?: number;
+  carSlipRatio?: number;
+  lastInputSeq?: number;
+}
+
+export interface TeamSimState {
+  teamId: number;
+  name: string;
+  color: string;
+  ropeLength: number;
+  ropeTension: number;
+  ropeNodes: Vec3[];
+  checkpointIndex: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+}
+
+export interface DynamicObstacleState {
+  id: string;
+  crumbleState?: 'intact' | 'shaking' | 'fallen';
+  crumbleTimer?: number;
+  teamCrumble?: Record<number, 'intact' | 'shaking' | 'fallen'>;
+  unlockedTeams?: number[];
+  padActiveTeams?: number[];
+  posOffset?: Vec3;
+  angle?: number;
+  active?: boolean;
+}
+
+export const ISLAND_BIOME_ZONES: { id: BiomeId; name: string; minZ: number; maxZ: number }[] = [
+  { id: 'port', name: 'Porto Abbandonato', minZ: -52, maxZ: 40 },
+  { id: 'jungle', name: 'Giungla', minZ: -116, maxZ: -52 },
+  { id: 'factory', name: 'Fabbrica', minZ: -182, maxZ: -116 },
+  { id: 'caves', name: 'Grotte Sotterranee', minZ: -246, maxZ: -182 },
+  { id: 'volcano', name: 'Zona Vulcanica', minZ: -308, maxZ: -246 },
+  { id: 'bridges', name: 'Ponti Sospesi', minZ: -366, maxZ: -308 },
+  { id: 'arena', name: 'Area Finale', minZ: -500, maxZ: -366 },
+];
+
+export function getIslandBiomeAtZ(z: number): { id: BiomeId; name: string } {
+  for (const zone of ISLAND_BIOME_ZONES) {
+    if (z >= zone.minZ && z <= zone.maxZ) {
+      return zone;
+    }
+  }
+  return z > 0 ? ISLAND_BIOME_ZONES[0] : ISLAND_BIOME_ZONES[ISLAND_BIOME_ZONES.length - 1];
+}
+
+export interface GameEvent {
+  type:
+    | 'jump'
+    | 'ko'
+    | 'revive'
+    | 'checkpoint'
+    | 'bounce'
+    | 'finish'
+    | 'hit'
+    | 'infect'
+    | 'knife'
+    | 'objective'
+    | 'blackout'
+    | 'power_restored'
+    | 'radar'
+    | 'door_lock'
+    | 'escape'
+    | 'capture'
+    | 'hide_enter'
+    | 'hide_exit'
+    | 'hunt_start'
+    | 'car_box'
+    | 'car_missile'
+    | 'car_lightning_warn'
+    | 'car_lightning_hit'
+    | 'car_turbo'
+    | 'car_shockwave'
+    | 'car_repair'
+    | 'car_shield'
+    | 'car_shield_block'
+    | 'car_hit'
+    | 'car_collision'
+    | 'car_jump'
+    | 'car_land'
+    | 'car_explode'
+    | 'car_respawn'
+    | 'car_lap';
+  playerId?: string;
+  targetId?: string;
+  teamId?: number;
+  pos?: Vec3;
+  label?: string;
+}
+
+export interface LabObjectiveState {
+  id: string;
+  label: string;
+  roomName: string;
+  pos: Vec3;
+  completed: boolean;
+  active: boolean;
+}
+
+export interface LabDoorState {
+  id: string;
+  kind: 'auto' | 'lockable' | 'exit';
+  pos: Vec3;
+  size: Vec3;
+  open: boolean;
+  lockedTimer: number;
+  cooldownTimer: number;
+}
+
+export interface LabRadarBlip {
+  x: number;
+  z: number;
+  isInfected?: boolean;
+}
+
+export interface InfectionMatchState {
+  timeRemainingMs: number;
+  totalDurationMs: number;
+  aliveSurvivors: number;
+  aliveInfected: number;
+  eliminatedCount: number;
+  objectivesCompleted: number;
+  objectivesRequired: number;
+  exitUnlocked: boolean;
+  blackoutActive: boolean;
+  blackoutTimer: number;
+  radarActiveTimer: number;
+  radarCooldown: number;
+  winnerFaction: 'survivors' | 'infected' | null;
+  winReason: string;
+  currentRoomName: string;
+  objectives: LabObjectiveState[];
+  doors: LabDoorState[];
+  radarBlips: LabRadarBlip[];
+  canInfectTarget: boolean;
+  canKnifeTarget: boolean;
+  nearbyDevice: {
+    id: string;
+    kind: 'objective' | 'generator' | 'radar' | 'door_lock' | 'exit';
+    label: string;
+    cooldown: number;
+  } | null;
+  personalNotice?: string;
+  revealedRoles?: Record<string, 'survivor' | 'infected'>;
+}
+
+export interface MatchSnapshot {
+  tick: number;
+  elapsedMs: number;
+  worldId: WorldId;
+  mode: GameMode;
+  status: 'countdown' | 'playing' | 'finished';
+  countdownSec: number;
+  players: PlayerSimState[];
+  teams: TeamSimState[];
+  dynamicObstacles: DynamicObstacleState[];
+  events: GameEvent[];
+  winnerTeamId: number | null;
+  infection?: InfectionMatchState;
+  hideSeek?: HideSeekMatchState;
+  carChaos?: CarChaosMatchState;
+}
+
+export interface RoomMember {
+  playerId: string;
+  username: string;
+  teamId: number;
+  ready: boolean;
+  connected: boolean;
+  skin: CharacterSkin;
+  carConfig?: CarConfig;
+  level: number;
+}
+
+export interface RoomState {
+  roomId: string;
+  code: string;
+  hostId: string;
+  isPublic: boolean;
+  mode: RoomMode;
+  maxPlayers: number;
+  worldId: WorldId;
+  ropeLength: number;
+  status: 'lobby' | 'countdown' | 'playing' | 'finished';
+  countdownSec: number;
+  members: RoomMember[];
+  infectionSettings: InfectionSettings;
+  hideSeekSettings: HideSeekSettings;
+  carChaosSettings?: CarChaosSettings;
+}
+
+export interface RoomSummary {
+  roomId: string;
+  code: string;
+  worldId: WorldId;
+  mode: RoomMode;
+  playerCount: number;
+  maxPlayers: number;
+  status: string;
+}
+
+export const TEAM_META = [
+  { id: 0, name: 'Squadra Corallo', color: '#FF4D6D' },
+  { id: 1, name: 'Squadra Ciano', color: '#06B6D4' },
+  { id: 2, name: 'Squadra Oro', color: '#F59E0B' },
+  { id: 3, name: 'Squadra Verde', color: '#22C55E' },
+];

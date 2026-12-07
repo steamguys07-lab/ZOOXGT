@@ -1,4 +1,9 @@
-import { decodeNetFrame, encodeInputPacket } from '../shared/netcode.ts';
+import {
+  createCarChaosWireCache,
+  decodeCarChaosWireSnapshot,
+  encodeCompactInput,
+  updateWireCacheFromSnapshot,
+} from '../shared/carChaosNet.ts';
 import {
   CarConfig,
   CarRarity,
@@ -461,14 +466,20 @@ export class MultiplayerClient {
   private lastPingIntervalAt = 0;
   private pingSeq = 0;
   private badRttCount = 0;
+  private rttSamples: number[] = [];
+  private warmupTimers: number[] = [];
+  private carChaosWireCache = createCarChaosWireCache();
   public rttMs = 45;
 
   private handleBrowserOnline = (): void => {
+    this.lastMsgAt = performance.now();
     this.reconnectNow();
   };
 
   private handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.lastMsgAt = performance.now();
+      this.lastPingIntervalAt = this.lastMsgAt;
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         this.reconnectNow();
       }
@@ -546,7 +557,15 @@ export class MultiplayerClient {
     };
   }
 
+  private clearWarmupTimers(): void {
+    for (const id of this.warmupTimers) {
+      clearTimeout(id);
+    }
+    this.warmupTimers = [];
+  }
+
   private clearTimers(): void {
+    this.clearWarmupTimers();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -622,6 +641,8 @@ export class MultiplayerClient {
       this.lastMsgAt = openNow;
       this.lastPingIntervalAt = openNow;
       this.badRttCount = 0;
+      this.rttSamples = [];
+      this.clearWarmupTimers();
       this.handlers.onConnectionChange?.(true);
       sendWsAuth();
       if (this.pingTimer !== null) clearInterval(this.pingTimer);
@@ -630,11 +651,15 @@ export class MultiplayerClient {
         const now = performance.now();
         const intervalDelta = now - this.lastPingIntervalAt;
         this.lastPingIntervalAt = now;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          this.lastMsgAt = now;
+          return;
+        }
         // If the device JS thread froze (e.g. mobile GPU shader compilation), do not treat that as network loss
         if (intervalDelta > 2200) {
           this.lastMsgAt = now;
         }
-        const staleLimit = this.snapshotListeners.size > 0 ? 9000 : 10000;
+        const staleLimit = this.snapshotListeners.size > 0 ? 12000 : 18000;
         if (now - this.lastMsgAt > staleLimit) {
           this.handlers.onConnectionIssue?.('Connessione al server interrotta.');
           try {
@@ -653,12 +678,6 @@ export class MultiplayerClient {
       if (this.ws !== ws) return;
       this.lastMsgAt = performance.now();
       if (typeof ev.data !== 'string') {
-        // Binary state frame (30 Hz): decode and forward to the match engine
-        const frame = decodeNetFrame(ev.data as ArrayBuffer);
-        if (frame && this.snapshotListeners.size > 0) {
-          const synthetic = { netOnly: true, netFrame: frame, tick: frame.simStep } as unknown as MatchSnapshot;
-          this.snapshotListeners.forEach((fn) => fn(synthetic));
-        }
         return;
       }
       try {
@@ -666,15 +685,27 @@ export class MultiplayerClient {
         switch (msg.type) {
           case 'pong': {
             if (typeof msg.t === 'number') {
+              if (typeof document !== 'undefined' && document.visibilityState === 'hidden') break;
               const sample = Math.max(4, Math.min(5000, performance.now() - msg.t));
-              this.rttMs = this.rttMs * 0.75 + sample * 0.25;
-              if (sample >= 1100) {
+              if (sample < 2500) {
+                this.rttSamples.push(sample);
+                if (this.rttSamples.length > 8) this.rttSamples.shift();
+                const sorted = [...this.rttSamples].sort((a, b) => a - b);
+                // 25th-percentile rejects positive JS frame-queue / shader-compile spikes while tracking real RTT
+                const qIdx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.25));
+                const filtered = sorted[qIdx];
+                this.rttMs =
+                  this.rttSamples.length <= 2
+                    ? filtered
+                    : this.rttMs * 0.6 + filtered * 0.4;
+              }
+              if (sample >= 1200 && this.rttMs >= 900) {
                 this.badRttCount += 1;
-                if (this.badRttCount >= 5) {
+                if (this.badRttCount >= 6) {
                   this.badRttCount = 0;
                   this.handlers.onConnectionIssue?.('Connessione troppo lenta o instabile.');
                 }
-              } else {
+              } else if (sample < 1100) {
                 this.badRttCount = 0;
               }
             }
@@ -697,7 +728,15 @@ export class MultiplayerClient {
             break;
           case 'authed':
             this.reconnectAttempt = 0;
-            this.send({ type: 'ping', t: performance.now(), seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
+            this.clearWarmupTimers();
+            for (const delay of [200, 550, 950]) {
+              const tid = window.setTimeout(() => {
+                if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+                this.send({ type: 'ping', t: performance.now(), seq: ++this.pingSeq, rttMs: Math.round(this.rttMs) });
+              }, delay);
+              this.warmupTimers.push(tid);
+            }
             this.handlers.onAuthed?.(msg.playerId);
             break;
           case 'room_joined':
@@ -710,14 +749,28 @@ export class MultiplayerClient {
             this.handlers.onRoomLeft?.(typeof msg.reason === 'string' ? msg.reason : undefined);
             break;
           case 'match_started':
+            this.carChaosWireCache = createCarChaosWireCache();
+            if (msg.snapshot?.carChaos) {
+              updateWireCacheFromSnapshot(this.carChaosWireCache, msg.snapshot);
+            }
             if (this.snapshotListeners.size > 0 && msg.snapshot) {
               this.snapshotListeners.forEach((fn) => fn(msg.snapshot));
             }
             this.handlers.onMatchStarted?.(msg.snapshot);
             break;
           case 'snapshot':
+            if (msg.snapshot?.carChaos) {
+              updateWireCacheFromSnapshot(this.carChaosWireCache, msg.snapshot);
+            }
             this.snapshotListeners.forEach((fn) => fn(msg.snapshot));
             this.handlers.onSnapshot?.(msg.snapshot);
+            break;
+          case 'cs_snap':
+            if (msg.d) {
+              const snap = decodeCarChaosWireSnapshot(msg.d, this.carChaosWireCache);
+              this.snapshotListeners.forEach((fn) => fn(snap));
+              this.handlers.onSnapshot?.(snap);
+            }
             break;
           case 'match_rewards':
             this.handlers.onMatchRewards?.(msg);
@@ -768,6 +821,7 @@ export class MultiplayerClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.clearWarmupTimers();
       if (this.pingTimer !== null) {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
@@ -789,10 +843,7 @@ export class MultiplayerClient {
 
   public sendInput(input: PlayerInput): void {
     if (input.steps) {
-      // Tick-addressed driving inputs go out as compact binary packets (empty = heartbeat)
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(encodeInputPacket(input.steps, input.netInterpMs ?? 0));
-      }
+      this.send({ type: 'cs_in', d: encodeCompactInput(input) });
       return;
     }
     this.send({ type: 'input', input });

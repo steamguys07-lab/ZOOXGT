@@ -16,14 +16,52 @@
  */
 import {
   CAR_FIXED_DT,
-  clampCarToTrackBounds,
-  resolveCarPairOBB,
+  resolveCarBodyPair,
   stepCarPhysicsKinematics,
 } from './carChaosSim.ts';
-import type { CarCollisionBody, CarKinematicsState } from './carChaosSim.ts';
-import { projectToCircuit, sampleRampFloorAt } from './circuitMap.ts';
+import type { CarKinematicsState, RemoteCarProxyState } from './carChaosSim.ts';
+import { CIRCUIT_RAMPS, isForkJunctionOpen, projectToCircuit } from './circuitMap.ts';
 import { DEFAULT_CAR_CONFIG } from './types.ts';
 import type { CarConfig, MatchSnapshot, PlayerInput, PlayerInputStep, PlayerSimState } from './types.ts';
+
+function clampCarToTrackBounds(r: RemoteCarProxyState): void {
+  const proj = projectToCircuit(r.pos.x, r.pos.z, r.onShortcut, r.sampleHint);
+  r.onShortcut = proj.onShortcut;
+  r.sampleHint = proj.sample.idx;
+  const maxLat = Math.max(1.5, proj.halfWidth - 1.05);
+  const sideSign = proj.signedLateral >= 0 ? 1 : -1;
+  if (proj.absLateral > maxLat && !isForkJunctionOpen(proj.onShortcut, proj.sample.idx, sideSign)) {
+    r.pos.x = proj.sample.pos.x + proj.sample.right.x * sideSign * maxLat;
+    r.pos.z = proj.sample.pos.z + proj.sample.right.z * sideSign * maxLat;
+  }
+}
+
+function sampleRampFloorAt(x: number, z: number, y: number, vy: number): { onRamp: boolean; floorY: number } {
+  let onRamp = false;
+  let floorY = -Infinity;
+  for (const ramp of CIRCUIT_RAMPS) {
+    const rFwdX = Math.sin(ramp.yaw);
+    const rFwdZ = Math.cos(ramp.yaw);
+    const rRightX = -rFwdZ;
+    const rRightZ = rFwdX;
+    const dx = x - ramp.pos.x;
+    const dz = z - ramp.pos.z;
+    const localFwd = dx * rFwdX + dz * rFwdZ;
+    const localRight = dx * rRightX + dz * rRightZ;
+    if (
+      Math.abs(localRight) <= ramp.width * 0.58 &&
+      localFwd >= -ramp.length * 0.56 &&
+      localFwd <= ramp.length * 0.56 &&
+      y <= ramp.pos.y + 1.85 &&
+      vy <= 3.5
+    ) {
+      const u = Math.max(0, Math.min(1, (localFwd + ramp.length * 0.5) / ramp.length));
+      onRamp = true;
+      floorY = Math.max(floorY, ramp.pos.y + 0.04 + u * 1.48);
+    }
+  }
+  return { onRamp, floorY };
+}
 
 export const NET_STEP_DT = CAR_FIXED_DT;
 /** State frames are sent every N physics steps (2 => 30 Hz, perfectly uniform in sim time). */
@@ -802,8 +840,8 @@ export class CarPredictor {
   private lateEpisodes: number[] = [];
   private lastServerStep = 0;
   private carConfigsBySlot = new Map<number, CarConfig>();
-  private remoteCars: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }> = [];
-  private predRemotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }> = [];
+  private remoteCars: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
+  private predRemotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
   private localImpacts: PredLocalImpact[] = [];
 
   public get active(): boolean {
@@ -847,7 +885,7 @@ export class CarPredictor {
   }
 
   private syncRemoteCars(frame: NetFrame, localSlot: number): void {
-    const next: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }> = [];
+    const next: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }> = [];
     for (const c of frame.cars) {
       if (c.slot === localSlot) continue;
       if ((c.flags & (NF_DESTROYED | NF_FINISHED)) !== 0) continue;
@@ -932,7 +970,7 @@ export class CarPredictor {
 
   private stepPredRemotesAndCollide(
     car: CarKinematicsState,
-    remotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }>,
+    remotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }>,
     dt: number,
   ): { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null {
     if (remotes.length === 0) return null;
@@ -972,8 +1010,8 @@ export class CarPredictor {
     let bestImpact: { impactMag: number; contactPos: { x: number; y: number; z: number }; slot: number } | null = null;
     for (let pass = 0; pass < 2; pass++) {
       for (const r of remotes) {
-        const res = resolveCarPairOBB(car, r, true);
-        if (res && (!bestImpact || res.impactMag > bestImpact.impactMag)) {
+        const res = resolveCarBodyPair(car, r);
+        if (res.collided && (!bestImpact || res.impactMag > bestImpact.impactMag)) {
           bestImpact = { impactMag: res.impactMag, contactPos: res.contactPos, slot: r.slot };
         }
       }
@@ -984,7 +1022,7 @@ export class CarPredictor {
   private applyStep(
     s: CarKinematicsState,
     h: HistEntry,
-    remotes: Array<CarCollisionBody & { slot: number; vy: number; grounded: boolean; ageSec: number }>,
+    remotes: Array<RemoteCarProxyState & { slot: number; vy: number; ageSec: number }>,
     collectImpacts = false,
   ): void {
     s.turboTimer = Math.max(0, s.turboTimer - NET_STEP_DT);

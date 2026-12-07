@@ -143,7 +143,7 @@ function makeCarThumbKey(
   extra?: Partial<CarConfig>,
 ): string {
   return [
-    'v5',
+    'v6',
     modelId,
     bodyColor,
     paintFinish,
@@ -166,7 +166,7 @@ export function getCachedCarThumbnail(
 }
 
 function makeAnimalThumbKey(characterId: string): string {
-  return `v5_${characterId}`;
+  return `v6_${characterId}`;
 }
 
 export function getCachedAnimalThumbnail(characterId: string): string | null {
@@ -196,7 +196,9 @@ export function requestCarThumbnail(
       return;
     }
 
-    const ctx = getSharedContext(320, 210);
+    const width = 380;
+    const height = 240;
+    const ctx = getSharedContext(width, height);
     const frame = CAR_THUMB_FRAMING[modelId] || CAR_THUMB_FRAMING.race;
     ctx.camera.alpha = frame.alpha;
     ctx.camera.beta = frame.beta;
@@ -239,6 +241,72 @@ export function requestCarThumbnail(
         time: 0.25,
         dt: 0.016,
       });
+
+      // Fit camera cleanly around true visible bounding box of the car + driver + spoiler
+      rig.root.computeWorldMatrix(true);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      const skipMeshes = new Set<unknown>([
+        rig.shieldBubble,
+        ...rig.boostFlames,
+        ...rig.trailOrbs.map((o) => o.mesh),
+      ]);
+      for (const m of rig.meshes) {
+        if (skipMeshes.has(m) || !m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) continue;
+        m.computeWorldMatrix(true);
+        const bi = m.getBoundingInfo();
+        if (!bi) continue;
+        for (const v of bi.boundingBox.vectorsWorld) {
+          if (v.x < minX) minX = v.x;
+          if (v.x > maxX) maxX = v.x;
+          if (v.y < minY) minY = v.y;
+          if (v.y > maxY) maxY = v.y;
+          if (v.z < minZ) minZ = v.z;
+          if (v.z > maxZ) maxZ = v.z;
+        }
+      }
+      if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const center = new Vector3(cx, cy, cz);
+
+        const sa = Math.sin(frame.alpha);
+        const ca = Math.cos(frame.alpha);
+        const sb = Math.sin(frame.beta);
+        const cb = Math.cos(frame.beta);
+        const camDir = new Vector3(sb * ca, cb, sb * sa).normalize();
+        const fwd = camDir.scale(-1);
+        const right = Vector3.Cross(new Vector3(0, 1, 0), fwd).normalize();
+        const up = Vector3.Cross(right, fwd).normalize();
+
+        const tanHalfV = Math.tan(ctx.camera.fov * 0.5);
+        const tanHalfH = tanHalfV * (width / height);
+        const fill = 0.8;
+
+        let reqRadius = frame.radius;
+        for (const x of [minX, maxX]) {
+          for (const y of [minY, maxY]) {
+            for (const z of [minZ, maxZ]) {
+              const d = new Vector3(x - cx, y - cy, z - cz);
+              const px = Math.abs(Vector3.Dot(d, right));
+              const py = Math.abs(Vector3.Dot(d, up));
+              const towardCam = Vector3.Dot(d, camDir);
+              const rH = px / (fill * tanHalfH) + towardCam;
+              const rV = py / (fill * tanHalfV) + towardCam;
+              if (rH > reqRadius) reqRadius = rH;
+              if (rV > reqRadius) reqRadius = rV;
+            }
+          }
+        }
+        ctx.camera.setTarget(center);
+        ctx.camera.radius = reqRadius;
+      }
+
       await waitWithTimeout(ctx.scene.whenReadyAsync(true), 1200);
       ctx.scene.render();
       ctx.scene.render();

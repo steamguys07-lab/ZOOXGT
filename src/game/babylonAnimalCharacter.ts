@@ -122,29 +122,68 @@ function makeMat(
 }
 
 /**
- * Chunky beveled-box primitive matching the Kenney GLB animal style (lion, tiger, panda, fox).
- * Built via loftVD super-ellipse stations so corners are softly beveled and clean.
+ * Kenney-exact pillow-cube primitive: 6-station double-beveled super-ellipse body
+ * matching the exact cross-section curve of fox.glb, cat.glb, lion.glb, koala.glb
+ * (0.50 -> 0.80 -> 1.00 -> 1.00 -> 0.80 -> 0.50 across both depth and height).
  */
-function createToyBlock(
+function createKenneyPillowBlock(
   scene: Scene,
   name: string,
   w: number,
   h: number,
   d: number,
-  n = 6.2,
-  bevel = 0.08,
+  n = 4.2,
+  bevelRatio = 0.18,
+  seg = 20,
 ): Mesh {
   const hw = w * 0.5;
   const hh = h * 0.5;
   const hd = d * 0.5;
-  const bz = Math.min(hd * 0.22, bevel);
-  const bw = Math.max(0.01, hw - bz * 0.55);
-  const bh = Math.max(0.01, hh - bz * 0.55);
+  const bz1 = hd * Math.max(0.06, bevelRatio * 0.45);
+  const bz2 = hd * Math.max(0.12, bevelRatio);
   const st: Station[] = [
-    { z: -hd, yb: -bh, yt: bh, w: bw, n },
-    { z: -hd + bz, yb: -hh, yt: hh, w: hw, n },
-    { z: hd - bz, yb: -hh, yt: hh, w: hw, n },
-    { z: hd, yb: -bh, yt: bh, w: bw, n },
+    { z: -hd, yb: -hh * 0.52, yt: hh * 0.52, w: hw * 0.52, n: Math.max(2.6, n - 0.8) },
+    { z: -hd + bz1, yb: -hh * 0.82, yt: hh * 0.82, w: hw * 0.82, n: Math.max(3.0, n - 0.3) },
+    { z: -hd + bz2, yb: -hh, yt: hh, w: hw, n },
+    { z: hd - bz2, yb: -hh, yt: hh, w: hw, n },
+    { z: hd - bz1, yb: -hh * 0.82, yt: hh * 0.82, w: hw * 0.82, n: Math.max(3.0, n - 0.3) },
+    { z: hd, yb: -hh * 0.52, yt: hh * 0.52, w: hw * 0.52, n: Math.max(2.6, n - 0.8) },
+  ];
+  const vd = loftVD(st, seg, 1);
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh);
+  return mesh;
+}
+
+/** Smooth circular/rounded disc or button (super-ellipse n=2.0) for Kenney eyes, noses, round mouse ears, spots. */
+function createKenneyButton(
+  scene: Scene,
+  name: string,
+  w: number,
+  h: number,
+  d: number,
+  n = 2.0,
+): Mesh {
+  return createKenneyPillowBlock(scene, name, w, h, d, n, 0.24, 16);
+}
+
+/** Tapered 4-station pillow shape for floppy ears, horns, snouts, and tails. */
+function createKenneyTaper(
+  scene: Scene,
+  name: string,
+  wBase: number,
+  hBase: number,
+  wTip: number,
+  hTip: number,
+  len: number,
+  n = 3.2,
+): Mesh {
+  const hd = len * 0.5;
+  const st: Station[] = [
+    { z: -hd, yb: -hBase * 0.38, yt: hBase * 0.38, w: wBase * 0.38, n },
+    { z: -hd * 0.45, yb: -hBase * 0.5, yt: hBase * 0.5, w: wBase * 0.5, n },
+    { z: hd * 0.45, yb: -hTip * 0.5, yt: hTip * 0.5, w: wTip * 0.5, n },
+    { z: hd, yb: -hTip * 0.34, yt: hTip * 0.34, w: wTip * 0.34, n },
   ];
   const vd = loftVD(st, 16, 1);
   const mesh = new Mesh(name, scene);
@@ -176,9 +215,9 @@ function buildProceduralAnimalRig(
     return m;
   };
 
-  // Match GLB toon colormap PBR settings (matte-soft, low metallic, subtle ambient lift)
-  const eyeDarkMat = makeMat(scene, `${uid}_eye_dk`, '#0F172A', mats, 0.28, 0.02);
-  const eyeWhiteMat = makeMat(scene, `${uid}_eye_wh`, '#F8FAFC', mats, 0.45, 0.0);
+  // Match GLB toon colormap PBR settings verbatim (matte-soft, low metallic, subtle ambient lift)
+  const eyeDarkMat = makeMat(scene, `${uid}_eye_dk`, '#111827', mats, 0.42, 0.02);
+  const eyeWhiteMat = makeMat(scene, `${uid}_eye_wh`, '#F8FAFC', mats, 0.55, 0.02);
 
   type Palette = {
     primary: string;
@@ -192,9 +231,9 @@ function buildProceduralAnimalRig(
     dolphin: { primary: '#38BDF8', secondary: '#E0F2FE', snout: '#7DD3FC', nose: '#0369A1', extra: '#0284C7' },
     horse: { primary: '#B45309', secondary: '#FEF3C7', snout: '#FDBA74', nose: '#451A03', extra: '#D97706' },
     dog: { primary: '#F59E0B', secondary: '#FEF3C7', snout: '#FEF3C7', nose: '#1E293B', extra: '#EF4444' },
-    mouse: { primary: '#94A3B8', secondary: '#F1F5F9', snout: '#FBCFE8', nose: '#EC4899', extra: '#F472B6' },
+    mouse: { primary: '#94A3B8', secondary: '#F8FAFC', snout: '#F9A8D4', nose: '#EC4899', extra: '#F472B6' },
     wolf: { primary: '#64748B', secondary: '#E2E8F0', snout: '#CBD5E1', nose: '#0F172A', extra: '#38BDF8' },
-    frog: { primary: '#22C55E', secondary: '#FEF08A', snout: '#86EFAC', nose: '#15803D', extra: '#166534' },
+    frog: { primary: '#22C55E', secondary: '#FEF08A', snout: '#86EFAC', nose: '#15803D', extra: '#15803D' },
     shark: { primary: '#0284C7', secondary: '#F8FAFC', snout: '#7DD3FC', nose: '#0C4A6E', extra: '#E2E8F0' },
   };
   const pal = palettes[characterId] || {
@@ -207,63 +246,58 @@ function buildProceduralAnimalRig(
 
   const primaryMat = makeMat(scene, `${uid}_p_pri`, pal.primary, mats, 0.65, 0.02);
   const secondaryMat = makeMat(scene, `${uid}_p_sec`, pal.secondary, mats, 0.65, 0.02);
-  const snoutMat = makeMat(scene, `${uid}_p_snout`, pal.snout, mats, 0.62, 0.02);
-  const noseMat = makeMat(scene, `${uid}_p_nose`, pal.nose, mats, 0.42, 0.02);
-  const extraMat = makeMat(scene, `${uid}_p_ext`, pal.extra, mats, 0.58, 0.02);
+  const snoutMat = makeMat(scene, `${uid}_p_snout`, pal.snout, mats, 0.65, 0.02);
+  const noseMat = makeMat(scene, `${uid}_p_nose`, pal.nose, mats, 0.55, 0.02);
+  const extraMat = makeMat(scene, `${uid}_p_ext`, pal.extra, mats, 0.62, 0.02);
 
-  // Unified GLB Kenney body core: chunky beveled block (1.25w x 1.06h x 1.24d)
-  // resting on 4 stubby legs at y=0..0.30, total target height ~1.48m
+  // Unified GLB Kenney body core: signature 1.25w x 1.22h x 1.24d pillowed cube
+  // sitting at y=0.18..1.40 on 4 stubby legs at (+-0.25, 0.30, +-0.25), total height ~1.48m
   const isAquatic = characterId === 'dolphin' || characterId === 'shark';
 
   const bodyPivot = new TransformNode(`${uid}_p_body_piv`, scene);
-  bodyPivot.position.set(0, 0.72, 0);
+  bodyPivot.position.set(0, 0.78, 0);
   bodyPivot.parent = holder;
   limbs.head = bodyPivot;
 
+  const bodyW = characterId === 'frog' ? 1.30 : isAquatic ? 1.16 : 1.25;
+  const bodyH = characterId === 'frog' ? 1.06 : isAquatic ? 1.02 : 1.22;
+  const bodyD = isAquatic ? 1.30 : 1.24;
+
   const mainCube = reg(
-    createToyBlock(
-      scene,
-      `${uid}_p_cube`,
-      isAquatic ? 1.16 : 1.24,
-      isAquatic ? 0.94 : 1.04,
-      isAquatic ? 1.32 : 1.22,
-      5.8,
-      0.09,
-    ),
+    createKenneyPillowBlock(scene, `${uid}_p_cube`, bodyW, bodyH, bodyD, 4.1, 0.22, 22),
   );
   mainCube.position.set(0, 0, 0);
   mainCube.material = primaryMat;
   mainCube.parent = bodyPivot;
 
-  // Belly / chest plate matching GLB light undersides
+  // Flush rounded belly / chest patch matching Kenney colormap undersides (no outline seam)
   const belly = reg(
-    createToyBlock(
+    createKenneyButton(
       scene,
       `${uid}_p_belly`,
-      isAquatic ? 0.88 : 0.84,
-      isAquatic ? 0.24 : 0.48,
-      isAquatic ? 1.14 : 0.22,
-      5.0,
-      0.04,
+      isAquatic ? 0.84 : 0.76,
+      isAquatic ? 0.16 : 0.50,
+      isAquatic ? 1.04 : 0.12,
+      2.2,
     ),
     false,
     false,
   );
   if (isAquatic) {
-    belly.position.set(0, -0.37, 0.04);
+    belly.position.set(0, -0.44, 0.04);
   } else {
-    belly.position.set(0, -0.18, 0.54);
+    belly.position.set(0, -0.20, 0.575);
   }
   belly.material = secondaryMat;
   belly.parent = bodyPivot;
 
-  // 4 identical stubby Kenney legs (or aquatic flippers)
+  // 4 stubby Kenney legs at (+-0.25, 0.30, +-0.25) matching GLB legs exactly
   if (!isAquatic) {
     const legSpecs: [keyof ProcLimbs, number, number][] = [
-      ['legFL', 0.27, 0.27],
-      ['legFR', -0.27, 0.27],
-      ['legBL', 0.27, -0.27],
-      ['legBR', -0.27, -0.27],
+      ['legFL', 0.25, 0.25],
+      ['legFR', -0.25, 0.25],
+      ['legBL', 0.25, -0.25],
+      ['legBR', -0.25, -0.25],
     ];
     for (const [key, lx, lz] of legSpecs) {
       const lp = new TransformNode(`${uid}_p_${key}`, scene);
@@ -271,302 +305,319 @@ function buildProceduralAnimalRig(
       lp.parent = holder;
       limbs[key] = lp;
 
-      const leg = reg(createToyBlock(scene, `${uid}_p_${key}_m`, 0.34, 0.31, 0.34, 5.2, 0.04));
+      const leg = reg(
+        createKenneyPillowBlock(scene, `${uid}_p_${key}_m`, 0.34, 0.31, 0.34, 2.4, 0.22, 16),
+      );
       leg.position.set(0, -0.145, 0);
-      leg.material =
-        characterId === 'cow' || characterId === 'horse' ? primaryMat : primaryMat;
+      leg.material = primaryMat;
       leg.parent = lp;
 
-      // Hooves / paws at bottom of stubby legs (matching cow/horse/mouse/frog accents)
-      if (characterId === 'cow' || characterId === 'horse' || characterId === 'mouse' || characterId === 'frog') {
-        const hoof = reg(createToyBlock(scene, `${uid}_p_${key}_hf`, 0.35, 0.11, 0.35, 5.2, 0.025), false, false);
-        hoof.position.set(0, -0.245, 0);
-        hoof.material =
-          characterId === 'cow'
-            ? secondaryMat
-            : characterId === 'horse'
-              ? noseMat
-              : characterId === 'mouse'
-                ? snoutMat
-                : snoutMat;
+      // Flush dark hoof cap on bottom of cow / horse legs matching Kenney colormap styling
+      if (characterId === 'cow' || characterId === 'horse') {
+        const hoof = reg(
+          createKenneyButton(scene, `${uid}_p_${key}_hf`, 0.33, 0.09, 0.33, 2.4),
+          false,
+          false,
+        );
+        hoof.position.set(0, -0.255, 0);
+        hoof.material = characterId === 'cow' ? secondaryMat : noseMat;
         hoof.parent = lp;
       }
     }
   } else {
-    // Aquatic stubby belly supports + side pectoral fins in the exact same chunky style
     for (const [key, lx] of [
-      ['legFL', 0.62],
-      ['legFR', -0.62],
+      ['legFL', 0.58],
+      ['legFR', -0.58],
     ] as [keyof ProcLimbs, number][]) {
       const fp = new TransformNode(`${uid}_p_${key}`, scene);
-      fp.position.set(lx, 0.42, 0.12);
+      fp.position.set(lx, 0.44, 0.12);
       fp.parent = holder;
       limbs[key] = fp;
 
-      const fin = reg(createToyBlock(scene, `${uid}_p_${key}_f`, 0.36, 0.13, 0.34, 4.8, 0.03));
-      fin.position.set(lx > 0 ? 0.12 : -0.12, -0.02, -0.04);
-      fin.rotation.z = lx > 0 ? -0.38 : 0.38;
-      fin.rotation.y = lx > 0 ? -0.24 : 0.24;
+      const fin = reg(createKenneyTaper(scene, `${uid}_p_${key}_f`, 0.34, 0.11, 0.16, 0.07, 0.34, 2.4));
+      fin.position.set(lx > 0 ? 0.14 : -0.14, -0.02, -0.04);
+      fin.rotation.y = lx > 0 ? Math.PI * 0.42 : -Math.PI * 0.42;
+      fin.rotation.z = lx > 0 ? -0.32 : 0.32;
       fin.material = primaryMat;
       fin.parent = fp;
     }
   }
 
-  // Tail pivot at back of blocky torso
+  // Tail pivot at back of torso
   const tailPivot = new TransformNode(`${uid}_p_tail_piv`, scene);
-  tailPivot.position.set(0, 0.64, -0.58);
+  tailPivot.position.set(0, 0.54, -0.56);
   tailPivot.parent = holder;
   limbs.tail = tailPivot;
 
   if (characterId === 'dolphin' || characterId === 'shark') {
-    const tStem = reg(createToyBlock(scene, `${uid}_p_tstem`, 0.28, 0.24, 0.42, 4.8, 0.04));
-    tStem.position.set(0, 0.02, -0.18);
+    const tStem = reg(createKenneyTaper(scene, `${uid}_p_tstem`, 0.30, 0.24, 0.16, 0.14, 0.44, 2.4));
+    tStem.position.set(0, 0.04, -0.20);
+    tStem.rotation.y = Math.PI;
     tStem.material = primaryMat;
     tStem.parent = tailPivot;
 
     if (characterId === 'dolphin') {
-      const fluke = reg(createToyBlock(scene, `${uid}_p_fluke`, 0.72, 0.12, 0.30, 4.5, 0.03));
-      fluke.position.set(0, 0.02, -0.40);
+      const fluke = reg(createKenneyButton(scene, `${uid}_p_fluke`, 0.68, 0.11, 0.28, 2.2));
+      fluke.position.set(0, 0.04, -0.42);
       fluke.material = extraMat;
       fluke.parent = tailPivot;
     } else {
-      const fluke = reg(createToyBlock(scene, `${uid}_p_fluke`, 0.13, 0.68, 0.32, 4.5, 0.03));
-      fluke.position.set(0, 0.14, -0.38);
+      const fluke = reg(createKenneyButton(scene, `${uid}_p_fluke`, 0.12, 0.64, 0.30, 2.2));
+      fluke.position.set(0, 0.16, -0.40);
       fluke.rotation.x = 0.24;
       fluke.material = primaryMat;
       fluke.parent = tailPivot;
     }
   } else if (characterId !== 'frog') {
-    const tailLen = characterId === 'wolf' ? 0.54 : characterId === 'mouse' ? 0.56 : 0.46;
-    const tailW = characterId === 'wolf' ? 0.24 : characterId === 'mouse' ? 0.10 : 0.16;
-    const tail = reg(createToyBlock(scene, `${uid}_p_tail`, tailW, tailW, tailLen, 4.8, 0.03));
-    tail.position.set(0, 0.08, -tailLen * 0.42);
-    tail.rotation.x = 0.42;
+    const tailLen = characterId === 'wolf' ? 0.56 : characterId === 'mouse' ? 0.58 : 0.44;
+    const tailW = characterId === 'wolf' ? 0.26 : characterId === 'mouse' ? 0.11 : 0.16;
+    const tail = reg(
+      createKenneyTaper(scene, `${uid}_p_tail`, tailW, tailW, tailW * 0.62, tailW * 0.62, tailLen, 2.4),
+    );
+    tail.position.set(0, 0.10, -tailLen * 0.42);
+    tail.rotation.x = characterId === 'mouse' ? -0.18 : 0.44;
     tail.material =
       characterId === 'mouse' ? snoutMat : characterId === 'horse' ? secondaryMat : primaryMat;
     tail.parent = tailPivot;
 
     if (characterId === 'cow' || characterId === 'wolf') {
-      const tip = reg(createToyBlock(scene, `${uid}_p_ttip`, tailW * 1.25, tailW * 1.25, 0.18, 4.8, 0.03), false, false);
-      tip.position.set(0, 0.19, -tailLen * 0.78);
+      const tip = reg(
+        createKenneyButton(scene, `${uid}_p_ttip`, tailW * 1.25, tailW * 1.25, 0.18, 2.2),
+        false,
+        false,
+      );
+      tip.position.set(0, 0.20, -tailLen * 0.78);
       tip.material = secondaryMat;
       tip.parent = tailPivot;
     }
   }
 
-  // Kenney-style crisp rounded-rect eyes flush on front face (NO bulging spherical cartoon orbs)
-  const addBlockEyes = (yOff: number, zOff: number, xDist = 0.30, ew = 0.13, eh = 0.16) => {
+  // Exact Kenney dot-button eyes flush on curved front face (matching cat.glb / fox.glb / koala.glb!)
+  const addKenneyButtonEyes = (yOff = 0.10, zOff = 0.605, xDist = 0.34, size = 0.13) => {
     for (const side of [-1, 1]) {
-      const eye = reg(createToyBlock(scene, `${uid}_p_eye_${side}`, ew, eh, 0.06, 4.8, 0.015), false, false);
+      const eye = reg(
+        createKenneyButton(scene, `${uid}_p_eye_${side}`, size, size * 1.12, 0.05, 2.0),
+        false,
+        false,
+      );
       eye.position.set(side * xDist, yOff, zOff);
       eye.material = eyeDarkMat;
       eye.parent = bodyPivot;
-
-      const glint = reg(createToyBlock(scene, `${uid}_p_eg_${side}`, ew * 0.34, eh * 0.28, 0.03, 4.2, 0.006), false, false);
-      glint.position.set(side * xDist + ew * 0.22, yOff + eh * 0.24, zOff + 0.025);
-      glint.material = eyeWhiteMat;
-      glint.parent = bodyPivot;
     }
   };
 
   if (characterId === 'cow') {
-    addBlockEyes(0.16, 0.60, 0.30);
-    // Wide pink blocky cow muzzle
-    const muz = reg(createToyBlock(scene, `${uid}_cow_muz`, 0.76, 0.36, 0.28, 5.4, 0.04));
-    muz.position.set(0, -0.12, 0.67);
+    // Classic Kenney rounded cow: clean black dot eyes, wide pink pillow muzzle, short cream horns, side floppy ears, flush dark spots
+    addKenneyButtonEyes(0.11, 0.605, 0.34, 0.12);
+
+    const muz = reg(createKenneyPillowBlock(scene, `${uid}_cow_muz`, 0.72, 0.33, 0.26, 3.4, 0.24, 18));
+    muz.position.set(0, -0.14, 0.65);
     muz.material = snoutMat;
     muz.parent = bodyPivot;
+
     for (const side of [-1, 1]) {
-      const nos = reg(createToyBlock(scene, `${uid}_cow_nos_${side}`, 0.09, 0.09, 0.05, 4.5, 0.01), false, false);
-      nos.position.set(side * 0.17, -0.07, 0.80);
+      const nos = reg(createKenneyButton(scene, `${uid}_cow_nos_${side}`, 0.085, 0.085, 0.04, 2.0), false, false);
+      nos.position.set(side * 0.16, -0.10, 0.77);
       nos.material = noseMat;
       nos.parent = bodyPivot;
 
-      // Chunky cream horns matching Kenney silhouette
-      const horn = reg(createToyBlock(scene, `${uid}_cow_horn_${side}`, 0.16, 0.24, 0.16, 5.0, 0.03));
-      horn.position.set(side * 0.36, 0.61, 0.14);
-      horn.rotation.z = -side * 0.28;
+      // Short stubby curved Kenney horns sitting seamlessly on head dome
+      const horn = reg(createKenneyTaper(scene, `${uid}_cow_horn_${side}`, 0.16, 0.16, 0.08, 0.08, 0.24, 2.2));
+      horn.position.set(side * 0.34, 0.62, 0.14);
+      horn.rotation.x = -Math.PI * 0.45;
+      horn.rotation.z = -side * 0.30;
       horn.material = extraMat;
       horn.parent = bodyPivot;
 
-      // Side boxy floppy ears
-      const ear = reg(createToyBlock(scene, `${uid}_cow_ear_${side}`, 0.28, 0.15, 0.18, 5.0, 0.03));
-      ear.position.set(side * 0.68, 0.34, 0.06);
-      ear.rotation.z = -side * 0.22;
+      // Cute rounded side ears tucked beside horns
+      const ear = reg(createKenneyButton(scene, `${uid}_cow_ear_${side}`, 0.28, 0.14, 0.17, 2.4));
+      ear.position.set(side * 0.64, 0.34, 0.06);
+      ear.rotation.z = -side * 0.24;
       ear.material = secondaryMat;
       ear.parent = bodyPivot;
     }
-    // Signature crisp cow patches flush on body & forehead
-    const spotFace = reg(createToyBlock(scene, `${uid}_cow_spf`, 0.42, 0.38, 0.06, 5.2, 0.015), false, false);
-    spotFace.position.set(-0.26, 0.26, 0.60);
+
+    // Flush rounded colormap-style patches hugging forehead & flanks (zero outline seams)
+    const spotFace = reg(createKenneyButton(scene, `${uid}_cow_spf`, 0.34, 0.34, 0.05, 2.2), false, false);
+    spotFace.position.set(-0.28, 0.26, 0.595);
     spotFace.material = secondaryMat;
     spotFace.parent = bodyPivot;
-    const spotSide = reg(createToyBlock(scene, `${uid}_cow_sps`, 0.06, 0.46, 0.48, 5.2, 0.015), false, false);
-    spotSide.position.set(0.61, 0.08, -0.14);
+
+    const spotSide = reg(createKenneyButton(scene, `${uid}_cow_sps`, 0.05, 0.42, 0.44, 2.2), false, false);
+    spotSide.position.set(0.605, 0.06, -0.10);
     spotSide.material = secondaryMat;
     spotSide.parent = bodyPivot;
-    const spotTop = reg(createToyBlock(scene, `${uid}_cow_spt`, 0.44, 0.06, 0.44, 5.2, 0.015), false, false);
-    spotTop.position.set(0.22, 0.51, -0.16);
-    spotTop.material = secondaryMat;
-    spotTop.parent = bodyPivot;
-  } else if (characterId === 'horse') {
-    addBlockEyes(0.18, 0.60, 0.30);
-    // Blocky muzzle + cream forehead blaze
-    const muz = reg(createToyBlock(scene, `${uid}_hor_muz`, 0.56, 0.38, 0.36, 5.4, 0.04));
-    muz.position.set(0, -0.10, 0.70);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-    const blaze = reg(createToyBlock(scene, `${uid}_hor_blz`, 0.16, 0.42, 0.05, 5.0, 0.01), false, false);
-    blaze.position.set(0, 0.22, 0.61);
-    blaze.material = secondaryMat;
-    blaze.parent = bodyPivot;
-    for (const side of [-1, 1]) {
-      const nos = reg(createToyBlock(scene, `${uid}_hor_nos_${side}`, 0.08, 0.08, 0.05, 4.5, 0.01), false, false);
-      nos.position.set(side * 0.13, -0.05, 0.87);
-      nos.material = noseMat;
-      nos.parent = bodyPivot;
 
-      const ear = reg(createToyBlock(scene, `${uid}_hor_ear_${side}`, 0.18, 0.28, 0.16, 5.0, 0.03));
-      ear.position.set(side * 0.34, 0.63, 0.18);
-      ear.rotation.z = -side * 0.12;
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-    }
-    // Chunky stepped mane ridge just like lion.glb's iconic crown!
-    const maneTop = reg(createToyBlock(scene, `${uid}_hor_m1`, 0.26, 0.24, 0.72, 5.2, 0.04));
-    maneTop.position.set(0, 0.58, -0.06);
-    maneTop.material = secondaryMat;
-    maneTop.parent = bodyPivot;
-    const maneBack = reg(createToyBlock(scene, `${uid}_hor_m2`, 0.24, 0.52, 0.22, 5.2, 0.04));
-    maneBack.position.set(0, 0.22, -0.58);
-    maneBack.material = secondaryMat;
-    maneBack.parent = bodyPivot;
+    const spotBack = reg(createKenneyButton(scene, `${uid}_cow_spb`, 0.38, 0.05, 0.38, 2.2), false, false);
+    spotBack.position.set(0.20, 0.59, -0.14);
+    spotBack.material = secondaryMat;
+    spotBack.parent = bodyPivot;
   } else if (characterId === 'dog') {
-    addBlockEyes(0.16, 0.60, 0.29);
-    const muz = reg(createToyBlock(scene, `${uid}_dog_muz`, 0.56, 0.34, 0.28, 5.4, 0.04));
-    muz.position.set(0, -0.10, 0.68);
+    // Classic Kenney puppy: golden pillow body, clean black button eyes, soft cream muzzle + dark button nose, floppy rounded ears
+    addKenneyButtonEyes(0.11, 0.605, 0.33, 0.125);
+
+    const muz = reg(createKenneyPillowBlock(scene, `${uid}_dog_muz`, 0.54, 0.30, 0.26, 3.4, 0.25, 18));
+    muz.position.set(0, -0.12, 0.64);
     muz.material = snoutMat;
     muz.parent = bodyPivot;
-    const nose = reg(createToyBlock(scene, `${uid}_dog_nose`, 0.20, 0.14, 0.08, 5.0, 0.02), false, false);
-    nose.position.set(0, -0.02, 0.82);
+
+    const nose = reg(createKenneyButton(scene, `${uid}_dog_nose`, 0.17, 0.12, 0.07, 2.2), false, false);
+    nose.position.set(0, -0.05, 0.76);
     nose.material = noseMat;
     nose.parent = bodyPivot;
-    const collar = reg(createToyBlock(scene, `${uid}_dog_col`, 1.28, 0.12, 1.26, 5.8, 0.02), false, false);
-    collar.position.set(0, -0.38, 0);
+
+    const collar = reg(createKenneyPillowBlock(scene, `${uid}_dog_col`, 1.24, 0.10, 1.22, 4.1, 0.18, 20), false, false);
+    collar.position.set(0, -0.44, 0);
     collar.material = extraMat;
     collar.parent = bodyPivot;
+
     for (const side of [-1, 1]) {
-      const ear = reg(createToyBlock(scene, `${uid}_dog_ear_${side}`, 0.18, 0.44, 0.26, 5.0, 0.03));
-      ear.position.set(side * 0.66, 0.18, 0.06);
-      ear.rotation.z = side * 0.12;
+      const ear = reg(createKenneyTaper(scene, `${uid}_dog_ear_${side}`, 0.16, 0.24, 0.13, 0.16, 0.40, 2.6));
+      ear.position.set(side * 0.64, 0.18, 0.08);
+      ear.rotation.x = Math.PI * 0.5;
+      ear.rotation.z = side * 0.16;
       ear.material = noseMat;
       ear.parent = bodyPivot;
     }
   } else if (characterId === 'mouse') {
-    addBlockEyes(0.14, 0.60, 0.27);
-    const muz = reg(createToyBlock(scene, `${uid}_mou_muz`, 0.48, 0.30, 0.30, 5.2, 0.04));
-    muz.position.set(0, -0.11, 0.68);
+    // Classic Kenney mouse: cool-gray pillow body, big circular disc ears with pink inner circle, rounded snout + pink button nose
+    addKenneyButtonEyes(0.10, 0.605, 0.31, 0.12);
+
+    const muz = reg(createKenneyPillowBlock(scene, `${uid}_mou_muz`, 0.46, 0.26, 0.26, 3.2, 0.26, 18));
+    muz.position.set(0, -0.13, 0.64);
     muz.material = secondaryMat;
     muz.parent = bodyPivot;
-    const nose = reg(createToyBlock(scene, `${uid}_mou_nose`, 0.16, 0.13, 0.08, 5.0, 0.02), false, false);
-    nose.position.set(0, -0.04, 0.83);
+
+    const nose = reg(createKenneyButton(scene, `${uid}_mou_nose`, 0.15, 0.12, 0.07, 2.0), false, false);
+    nose.position.set(0, -0.06, 0.76);
     nose.material = noseMat;
     nose.parent = bodyPivot;
+
     for (const side of [-1, 1]) {
-      const ear = reg(createToyBlock(scene, `${uid}_mou_ear_${side}`, 0.42, 0.42, 0.14, 3.8, 0.03));
-      ear.position.set(side * 0.50, 0.56, 0.12);
-      ear.rotation.y = side * 0.18;
+      // Big circular Kenney koala/panda-style ears
+      const ear = reg(createKenneyButton(scene, `${uid}_mou_ear_${side}`, 0.46, 0.46, 0.13, 2.0));
+      ear.position.set(side * 0.46, 0.56, 0.12);
+      ear.rotation.y = side * 0.20;
+      ear.rotation.z = -side * 0.12;
       ear.material = primaryMat;
       ear.parent = bodyPivot;
-      const earIn = reg(createToyBlock(scene, `${uid}_mou_ein_${side}`, 0.26, 0.26, 0.06, 3.8, 0.02), false, false);
-      earIn.position.set(side * 0.50, 0.56, 0.17);
-      earIn.rotation.y = side * 0.18;
+
+      const earIn = reg(createKenneyButton(scene, `${uid}_mou_ein_${side}`, 0.28, 0.28, 0.04, 2.0), false, false);
+      earIn.position.set(side * 0.46, 0.56, 0.17);
+      earIn.rotation.y = side * 0.20;
+      earIn.rotation.z = -side * 0.12;
       earIn.material = snoutMat;
       earIn.parent = bodyPivot;
     }
-  } else if (characterId === 'wolf') {
-    addBlockEyes(0.16, 0.60, 0.30);
-    const mask = reg(createToyBlock(scene, `${uid}_wlf_msk`, 0.94, 0.38, 0.06, 5.2, 0.02), false, false);
-    mask.position.set(0, -0.08, 0.60);
-    mask.material = secondaryMat;
-    mask.parent = bodyPivot;
-    const muz = reg(createToyBlock(scene, `${uid}_wlf_muz`, 0.48, 0.30, 0.34, 5.4, 0.04));
-    muz.position.set(0, -0.12, 0.70);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-    const nose = reg(createToyBlock(scene, `${uid}_wlf_nose`, 0.18, 0.12, 0.08, 5.0, 0.02), false, false);
-    nose.position.set(0, -0.04, 0.86);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-    for (const side of [-1, 1]) {
-      const ear = reg(createToyBlock(scene, `${uid}_wlf_ear_${side}`, 0.22, 0.32, 0.18, 4.8, 0.03));
-      ear.position.set(side * 0.36, 0.64, 0.18);
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-      const ein = reg(createToyBlock(scene, `${uid}_wlf_ein_${side}`, 0.12, 0.20, 0.05, 4.5, 0.015), false, false);
-      ein.position.set(side * 0.36, 0.62, 0.26);
-      ein.material = secondaryMat;
-      ein.parent = bodyPivot;
-    }
   } else if (characterId === 'frog') {
-    // Wide slightly squashed frog cube + signature twin eye blocks on top
-    mainCube.scaling.set(1.06, 0.88, 1.0);
-    belly.position.set(0, -0.22, 0.56);
+    // Classic Kenney frog: plump wide green pillow body, twin rounded eye domes on top with circular Kenney eyes, subtle smile
+    belly.position.set(0, -0.22, 0.57);
     for (const side of [-1, 1]) {
-      const bump = reg(createToyBlock(scene, `${uid}_frg_bmp_${side}`, 0.36, 0.30, 0.34, 5.0, 0.04));
-      bump.position.set(side * 0.34, 0.56, 0.24);
+      const bump = reg(createKenneyButton(scene, `${uid}_frg_bmp_${side}`, 0.34, 0.30, 0.32, 2.4));
+      bump.position.set(side * 0.32, 0.54, 0.24);
       bump.material = primaryMat;
       bump.parent = bodyPivot;
 
-      const eyeW = reg(createToyBlock(scene, `${uid}_frg_ew_${side}`, 0.24, 0.20, 0.06, 4.8, 0.015), false, false);
-      eyeW.position.set(side * 0.34, 0.57, 0.39);
+      const eyeW = reg(createKenneyButton(scene, `${uid}_frg_ew_${side}`, 0.20, 0.20, 0.05, 2.0), false, false);
+      eyeW.position.set(side * 0.32, 0.55, 0.385);
       eyeW.material = eyeWhiteMat;
       eyeW.parent = bodyPivot;
 
-      const iris = reg(createToyBlock(scene, `${uid}_frg_ep_${side}`, 0.13, 0.13, 0.05, 4.8, 0.01), false, false);
-      iris.position.set(side * 0.34, 0.57, 0.42);
+      const iris = reg(createKenneyButton(scene, `${uid}_frg_ep_${side}`, 0.11, 0.12, 0.04, 2.0), false, false);
+      iris.position.set(side * 0.32, 0.55, 0.405);
       iris.material = eyeDarkMat;
       iris.parent = bodyPivot;
     }
-    const mouth = reg(createToyBlock(scene, `${uid}_frg_mth`, 0.66, 0.07, 0.06, 4.5, 0.01), false, false);
-    mouth.position.set(0, 0.02, 0.61);
+    const mouth = reg(createKenneyButton(scene, `${uid}_frg_mth`, 0.58, 0.055, 0.04, 2.2), false, false);
+    mouth.position.set(0, -0.02, 0.61);
     mouth.material = extraMat;
     mouth.parent = bodyPivot;
+  } else if (characterId === 'horse') {
+    addKenneyButtonEyes(0.12, 0.605, 0.33, 0.12);
+    const muz = reg(createKenneyPillowBlock(scene, `${uid}_hor_muz`, 0.54, 0.34, 0.32, 3.4, 0.24, 18));
+    muz.position.set(0, -0.11, 0.66);
+    muz.material = snoutMat;
+    muz.parent = bodyPivot;
+    const blaze = reg(createKenneyButton(scene, `${uid}_hor_blz`, 0.14, 0.38, 0.04, 2.2), false, false);
+    blaze.position.set(0, 0.20, 0.605);
+    blaze.material = secondaryMat;
+    blaze.parent = bodyPivot;
+    for (const side of [-1, 1]) {
+      const nos = reg(createKenneyButton(scene, `${uid}_hor_nos_${side}`, 0.075, 0.075, 0.04, 2.0), false, false);
+      nos.position.set(side * 0.12, -0.06, 0.81);
+      nos.material = noseMat;
+      nos.parent = bodyPivot;
+
+      const ear = reg(createKenneyTaper(scene, `${uid}_hor_ear_${side}`, 0.16, 0.16, 0.08, 0.09, 0.26, 2.4));
+      ear.position.set(side * 0.33, 0.62, 0.16);
+      ear.rotation.x = -Math.PI * 0.48;
+      ear.rotation.z = -side * 0.12;
+      ear.material = primaryMat;
+      ear.parent = bodyPivot;
+    }
+    const maneTop = reg(createKenneyPillowBlock(scene, `${uid}_hor_m1`, 0.24, 0.22, 0.66, 3.0, 0.22, 16));
+    maneTop.position.set(0, 0.59, -0.06);
+    maneTop.material = secondaryMat;
+    maneTop.parent = bodyPivot;
+    const maneBack = reg(createKenneyPillowBlock(scene, `${uid}_hor_m2`, 0.22, 0.48, 0.20, 3.0, 0.22, 16));
+    maneBack.position.set(0, 0.22, -0.58);
+    maneBack.material = secondaryMat;
+    maneBack.parent = bodyPivot;
+  } else if (characterId === 'wolf') {
+    addKenneyButtonEyes(0.11, 0.605, 0.33, 0.12);
+    const mask = reg(createKenneyButton(scene, `${uid}_wlf_msk`, 0.86, 0.34, 0.05, 2.4), false, false);
+    mask.position.set(0, -0.10, 0.59);
+    mask.material = secondaryMat;
+    mask.parent = bodyPivot;
+    const muz = reg(createKenneyPillowBlock(scene, `${uid}_wlf_muz`, 0.46, 0.28, 0.30, 3.4, 0.24, 18));
+    muz.position.set(0, -0.13, 0.66);
+    muz.material = snoutMat;
+    muz.parent = bodyPivot;
+    const nose = reg(createKenneyButton(scene, `${uid}_wlf_nose`, 0.16, 0.11, 0.07, 2.0), false, false);
+    nose.position.set(0, -0.06, 0.80);
+    nose.material = noseMat;
+    nose.parent = bodyPivot;
+    for (const side of [-1, 1]) {
+      const ear = reg(createKenneyTaper(scene, `${uid}_wlf_ear_${side}`, 0.20, 0.18, 0.09, 0.09, 0.30, 2.4));
+      ear.position.set(side * 0.35, 0.62, 0.16);
+      ear.rotation.x = -Math.PI * 0.48;
+      ear.material = primaryMat;
+      ear.parent = bodyPivot;
+    }
   } else if (characterId === 'dolphin') {
-    addBlockEyes(0.10, 0.64, 0.32);
-    const beak = reg(createToyBlock(scene, `${uid}_dol_beak`, 0.46, 0.26, 0.38, 5.2, 0.04));
-    beak.position.set(0, -0.14, 0.78);
+    addKenneyButtonEyes(0.08, 0.635, 0.33, 0.12);
+    const beak = reg(createKenneyPillowBlock(scene, `${uid}_dol_beak`, 0.44, 0.22, 0.34, 2.8, 0.24, 16));
+    beak.position.set(0, -0.14, 0.74);
     beak.material = snoutMat;
     beak.parent = bodyPivot;
 
-    const dorsal = reg(createToyBlock(scene, `${uid}_dol_fin`, 0.14, 0.36, 0.34, 4.8, 0.03));
-    dorsal.position.set(0, 0.58, -0.06);
-    dorsal.rotation.x = -0.22;
+    const dorsal = reg(createKenneyTaper(scene, `${uid}_dol_fin`, 0.12, 0.28, 0.07, 0.14, 0.34, 2.4));
+    dorsal.position.set(0, 0.56, -0.06);
+    dorsal.rotation.x = -Math.PI * 0.42;
     dorsal.material = extraMat;
     dorsal.parent = bodyPivot;
   } else if (characterId === 'shark') {
-    addBlockEyes(0.12, 0.64, 0.32);
-    const snout = reg(createToyBlock(scene, `${uid}_shk_sn`, 0.68, 0.24, 0.32, 5.2, 0.04));
-    snout.position.set(0, -0.04, 0.74);
+    addKenneyButtonEyes(0.10, 0.635, 0.33, 0.12);
+    const snout = reg(createKenneyPillowBlock(scene, `${uid}_shk_sn`, 0.64, 0.22, 0.30, 3.0, 0.24, 16));
+    snout.position.set(0, -0.04, 0.70);
     snout.material = primaryMat;
     snout.parent = bodyPivot;
 
-    const jaw = reg(createToyBlock(scene, `${uid}_shk_jaw`, 0.60, 0.14, 0.28, 5.0, 0.03), false, false);
-    jaw.position.set(0, -0.22, 0.71);
+    const jaw = reg(createKenneyButton(scene, `${uid}_shk_jaw`, 0.54, 0.13, 0.24, 2.4), false, false);
+    jaw.position.set(0, -0.22, 0.68);
     jaw.material = secondaryMat;
     jaw.parent = bodyPivot;
 
-    // Tiny white blocky shark teeth row
     for (let t = -2; t <= 2; t++) {
-      const tooth = reg(createToyBlock(scene, `${uid}_shk_t_${t}`, 0.07, 0.07, 0.04, 4.0, 0.008), false, false);
-      tooth.position.set(t * 0.11, -0.13, 0.86);
+      const tooth = reg(createKenneyButton(scene, `${uid}_shk_t_${t}`, 0.06, 0.06, 0.04, 2.0), false, false);
+      tooth.position.set(t * 0.10, -0.13, 0.82);
       tooth.material = eyeWhiteMat;
       tooth.parent = bodyPivot;
     }
 
-    const dorsal = reg(createToyBlock(scene, `${uid}_shk_fin`, 0.14, 0.44, 0.38, 4.8, 0.03));
-    dorsal.position.set(0, 0.62, -0.04);
-    dorsal.rotation.x = -0.22;
+    const dorsal = reg(createKenneyTaper(scene, `${uid}_shk_fin`, 0.13, 0.32, 0.07, 0.16, 0.42, 2.4));
+    dorsal.position.set(0, 0.60, -0.04);
+    dorsal.rotation.x = -Math.PI * 0.42;
     dorsal.material = primaryMat;
     dorsal.parent = bodyPivot;
   }

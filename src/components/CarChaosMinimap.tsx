@@ -5,6 +5,7 @@ import {
   CIRCUIT_FINISH_SAMPLE_IDX,
   CIRCUIT_MINIMAP_POINTS,
   CIRCUIT_SAMPLES,
+  CIRCUIT_TRACK_ID,
 } from '../shared/circuitMap.ts';
 import type { PlayerSimState } from '../shared/types.ts';
 
@@ -17,11 +18,21 @@ const SVG_W = 180;
 const SVG_H = 152;
 const PAD = 12;
 
-const SPAN_X = Math.max(1, CIRCUIT_BOUNDS.maxX - CIRCUIT_BOUNDS.minX);
-const SPAN_Z = Math.max(1, CIRCUIT_BOUNDS.maxZ - CIRCUIT_BOUNDS.minZ);
-const SCALE = Math.min((SVG_W - PAD * 2) / SPAN_X, (SVG_H - PAD * 2) / SPAN_Z);
-const OFF_X = (SVG_W - SPAN_X * SCALE) * 0.5;
-const OFF_Y = (SVG_H - SPAN_Z * SCALE) * 0.5;
+let SPAN_X = 1;
+let SPAN_Z = 1;
+let SCALE = 1;
+let OFF_X = 0;
+let OFF_Y = 0;
+
+// La pista attiva puo' cambiare (Gran Premio / Zoox Ring): ricalcola la trasformazione a ogni render.
+function refreshTransform(): void {
+  SPAN_X = Math.max(1, CIRCUIT_BOUNDS.maxX - CIRCUIT_BOUNDS.minX);
+  SPAN_Z = Math.max(1, CIRCUIT_BOUNDS.maxZ - CIRCUIT_BOUNDS.minZ);
+  SCALE = Math.min((SVG_W - PAD * 2) / SPAN_X, (SVG_H - PAD * 2) / SPAN_Z);
+  OFF_X = (SVG_W - SPAN_X * SCALE) * 0.5;
+  OFF_Y = (SVG_H - SPAN_Z * SCALE) * 0.5;
+}
+refreshTransform();
 
 function mapX(wx: number): number {
   return OFF_X + (wx - CIRCUIT_BOUNDS.minX) * SCALE;
@@ -35,6 +46,8 @@ const CarChaosMinimapInner: React.FC<CarChaosMinimapProps> = ({
   players,
   localPlayerId,
 }) => {
+  refreshTransform();
+  const trackKey = CIRCUIT_TRACK_ID;
   const { pathD, altPathD, finishLine } = useMemo(() => {
     const pts = CIRCUIT_MINIMAP_POINTS.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.z).toFixed(1)}`);
     const d = pts.length > 0 ? `M ${pts.join(' L ')} Z` : '';
@@ -55,7 +68,7 @@ const CarChaosMinimapInner: React.FC<CarChaosMinimapProps> = ({
         y2: sy + ry,
       },
     };
-  }, []);
+  }, [trackKey]);
 
   const localPlayer = players.find((p) => p.playerId === localPlayerId) || players[0];
 
@@ -138,15 +151,19 @@ const CarChaosMinimapInner: React.FC<CarChaosMinimapProps> = ({
           if (p.playerId === localPlayer?.playerId) return null;
           const cx = mapX(p.pos.x);
           const cy = mapY(p.pos.z);
-          const color = p.carConfig?.bodyColor || p.skin?.bodyColor || '#F97316';
+          const color = p.carEliminated
+            ? '#64748B'
+            : p.carConfig?.bodyColor || p.skin?.bodyColor || '#F97316';
           return (
             <circle
               key={p.playerId}
               cx={cx}
               cy={cy}
-              r="3.8"
+              r={p.carEliminated ? 2.8 : 3.8}
               fill={color}
+              fillOpacity={p.carEliminated ? 0.4 : 1}
               stroke="#0F172A"
+              strokeOpacity={p.carEliminated ? 0.45 : 1}
               strokeWidth="1.6"
             />
           );
@@ -155,6 +172,7 @@ const CarChaosMinimapInner: React.FC<CarChaosMinimapProps> = ({
         {/* Local Player Directional Chevron */}
         {localPlayer && (
           <g
+            opacity={localPlayer.carEliminated ? 0.35 : 1}
             transform={`translate(${mapX(localPlayer.pos.x).toFixed(1)}, ${mapY(localPlayer.pos.z).toFixed(1)}) rotate(${((Math.atan2(Math.sin(localPlayer.yaw), -Math.cos(localPlayer.yaw)) * 180) / Math.PI).toFixed(1)})`}
           >
             <circle r="6.8" fill="rgba(250, 204, 21, 0.28)" />

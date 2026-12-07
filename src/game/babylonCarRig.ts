@@ -428,6 +428,10 @@ const MODEL_METRICS: Record<CarModelId, ModelMetrics> = {
   },
 };
 
+export function getCarModelMetrics(modelId: CarModelId): CarMetrics {
+  return MODEL_METRICS[modelId] || MODEL_METRICS.race;
+}
+
 const texCache = new WeakMap<Scene, Map<string, DynamicTexture>>();
 
 function cachedTexture(
@@ -929,7 +933,7 @@ export function buildBabylonCarRig(
     scene,
     driverSkin,
     driverSkin.bodyColor || '#F97316',
-    null,
+    lowDetail ? null : (shadowGen ?? null),
     `${uid}_driver`,
     false,
     false,
@@ -1000,6 +1004,7 @@ export function buildBabylonCarRig(
         ir.parent = steer;
         ic.parent = spin;
         instances.push(ih, ir, ic);
+        if (shadowGen) shadowGen.addShadowCaster(ih, false);
       }
     });
   } else {
@@ -1031,6 +1036,9 @@ export function buildBabylonCarRig(
         wheelMasters.push(...sp.meshes);
         meshes.push(...sp.meshes);
         detailMeshes.push(...sp.detailMeshes);
+        if (shadowGen) {
+          for (const wm of wheelMasters) shadowGen.addShadowCaster(wm, false);
+        }
         const st = statBatch.build(scene, `${uid}_whs`, sflip, (k) => bodyMats[k]);
         caliperMasters.push(...st.meshes);
         meshes.push(...st.meshes);
@@ -1040,6 +1048,7 @@ export function buildBabylonCarRig(
           const inst = master.createInstance(`${master.name}_i${wi}`);
           inst.parent = flip;
           instances.push(inst);
+          if (shadowGen) shadowGen.addShadowCaster(inst, false);
           if (master.name.endsWith('_d')) detailMeshes.push(inst);
         }
         for (const master of caliperMasters) {

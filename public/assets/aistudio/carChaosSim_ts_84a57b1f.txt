@@ -1,0 +1,2401 @@
+import {
+  CIRCUIT_ALT_MERGE_MAIN_IDX,
+  CIRCUIT_ALT_SAMPLES,
+  CIRCUIT_ALT_SPLIT_MAIN_IDX,
+  CIRCUIT_BOOST_PADS,
+  CIRCUIT_FINISH_SAMPLE_IDX,
+  CIRCUIT_ITEM_BOXES,
+  CIRCUIT_RAMPS,
+  CIRCUIT_SAMPLES,
+  getFinishParkingSlot,
+  getStartGridSlot,
+  junctionScale,
+  normalizeCircuitTrackId,
+  setCircuitTrack,
+  isForkJunctionOpen,
+  projectToCircuit,
+  sampleCircuitSurface,
+} from './circuitMap.ts';
+
+// Densita' campioni della pista: l'IA e' tarata su ~13 m per campione, quindi scala le distanze di look-ahead.
+function aiLookScale(): number {
+  return junctionScale();
+}
+import type {
+  BotDifficulty,
+  CarBombState,
+  CarChaosMatchState,
+  CarChaosSettings,
+  CarConfig,
+  CarItemBoxState,
+  CarLightningStrikeState,
+  CarPowerupKind,
+  CarProjectileState,
+  CarShockwaveState,
+  CarStandingEntry,
+  CharacterSkin,
+  CircuitTimeOfDay,
+  CircuitTrackId,
+  CircuitWeather,
+  GameEvent,
+  MatchSnapshot,
+  PlayerInput,
+  PlayerInputStep,
+  PlayerSimState,
+  Vec3,
+} from './types.ts';
+import {
+  DEFAULT_CAR_CONFIG,
+  getCarPhysicsSpec,
+  normalizeCarConfig,
+} from './types.ts';
+
+export const CAR_FIXED_DT = 1 / 60;
+
+export interface CarPlayerInit {
+  playerId: string;
+  username: string;
+  skin: CharacterSkin;
+  carConfig?: CarConfig;
+  isBot?: boolean;
+}
+
+interface InternalCar {
+  playerId: string;
+  username: string;
+  skin: CharacterSkin;
+  carConfig: CarConfig;
+  slotIndex: number;
+  connected: boolean;
+
+  pos: Vec3;
+  vx: number;
+  vz: number;
+  velY: number;
+  yaw: number;
+  yawVel: number;
+  speed: number;
+  gear: number;
+  gearShiftTimer: number;
+  steerAngle: number;
+  grounded: boolean;
+  onShortcut: boolean;
+  onMud: boolean;
+  sampleHint: number;
+
+  // Dynamic suspension & weight transfer telemetry
+  pitch: number;
+  roll: number;
+  suspPos: number;
+  suspVel: number;
+  slipRatio: number;
+
+  drifting: boolean;
+  driftCharge: number;
+
+  hp: number;
+  maxHp: number;
+  heldItem: CarPowerupKind | null;
+  heldItem2: CarPowerupKind | null;
+  turboTimer: number;
+  shieldTimer: number;
+  slowTimer: number;
+  hitTimer: number;
+  repairTimer: number;
+  destroyedTimer: number;
+  invulnTimer: number;
+
+  virtualLap: number;
+  prevProgressT: number;
+  progress: number;
+  rank: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  finishOrder: number;
+  isBot: boolean;
+
+  input: PlayerInput;
+  inputByStep: Map<number, PlayerInputStep>;
+  highestEnqueuedSeq: number;
+  lastInputSeq: number;
+  queuedUseItem: boolean;
+  queuedUseItem2: boolean;
+  prevUseItem: boolean;
+  prevUseItem2: boolean;
+  prevDrift: boolean;
+  wallCooldown: number;
+  colDmgCooldown: number;
+  wrongWayTimer: number;
+  notice: string;
+  noticeTimer: number;
+  disconnectSec: number;
+  timeSinceInputSec: number;
+}
+
+interface SimProjectile extends CarProjectileState {
+  hitCooldown: number;
+  onShortcut: boolean;
+  sampleHint?: number;
+}
+
+interface SimBomb extends CarBombState {}
+
+interface SimShockwave extends CarShockwaveState {
+  hitPlayers: Set<string>;
+}
+
+interface SimLightning extends CarLightningStrikeState {
+  hitPlayers: Set<string>;
+}
+
+const POWERUP_POOL: CarPowerupKind[] = [
+  'homing_missile',
+  'bomb',
+  'lightning',
+  'turbo',
+  'shockwave',
+  'wrench',
+  'shield',
+];
+
+export interface CarKinematicsState {
+  carConfig: CarConfig;
+  pos: Vec3;
+  vx: number;
+  vz: number;
+  velY: number;
+  yaw: number;
+  yawVel: number;
+  speed: number;
+  gear?: number;
+  gearShiftTimer?: number;
+  steerAngle: number;
+  grounded: boolean;
+  onShortcut: boolean;
+  onMud?: boolean;
+  sampleHint: number;
+  pitch: number;
+  roll: number;
+  suspPos: number;
+  suspVel: number;
+  slipRatio: number;
+  drifting: boolean;
+  driftCharge: number;
+  turboTimer: number;
+  slowTimer: number;
+}
+
+export interface CarKinematicsStepResult {
+  launchedFromRamp: boolean;
+  landedImpact: number;
+  hitBoostPad: boolean;
+  wallImpactSpeed: number;
+  onMud: boolean;
+  proj: ReturnType<typeof projectToCircuit>;
+}
+
+export function stepCarPhysicsKinematics(
+  car: CarKinematicsState,
+  input: PlayerInput,
+  dt: number,
+  isFinished: boolean,
+): CarKinematicsStepResult {
+  const spec = getCarPhysicsSpec(car.carConfig.modelId);
+  const surfaceBefore = sampleCircuitSurface(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
+  car.sampleHint = surfaceBefore.proj.sample.idx;
+  car.onMud = surfaceBefore.onMud;
+
+  let throttle = 0;
+  let steerInput = 0;
+
+  if (isFinished) {
+    const targetYaw = Math.atan2(surfaceBefore.proj.sample.dir.x, surfaceBefore.proj.sample.dir.z);
+    const diff = wrapAngle(targetYaw - car.yaw);
+    steerInput = Math.max(-1, Math.min(1, -diff * 1.4));
+    throttle = car.speed < 10 ? 0.45 : 0;
+  } else {
+    steerInput = Math.max(-1, Math.min(1, input.moveX || 0));
+    const mz = Math.max(-1, Math.min(1, input.moveZ || 0));
+    throttle = -mz;
+  }
+
+  const isTurbo = car.turboTimer > 0;
+  const isSlowed = car.slowTimer > 0;
+  const surfaceGrip = surfaceBefore.gripMult * spec.tireGrip * (isSlowed ? 0.84 : 1.0);
+
+  let fwdX = Math.sin(car.yaw);
+  let fwdZ = Math.cos(car.yaw);
+  let rightX = fwdZ;
+  let rightZ = -fwdX;
+
+  let vFwd = car.vx * fwdX + car.vz * fwdZ;
+  let vLat = car.vx * rightX + car.vz * rightZ;
+
+  const mudTopMult = surfaceBefore.onMud && !isTurbo ? 0.82 : 1.0;
+  const maxTopSpeed =
+    (isTurbo
+      ? spec.topSpeedMs + 12.5
+      : isSlowed
+        ? spec.topSpeedMs * 0.56
+        : spec.topSpeedMs) * mudTopMult;
+  const maxRevSpeed = -spec.reverseTopSpeedMs;
+
+  // Automatic 5-speed gearbox with hysteresis & short sport-automatic shift transition
+  let gear = typeof car.gear === 'number' ? car.gear : 1;
+  let gearShiftTimer = Math.max(0, (car.gearShiftTimer ?? 0) - dt);
+  if (vFwd < -0.6) {
+    gear = -1;
+  } else {
+    if (gear < 1) gear = 1;
+    const upThresholds = [0, 0.22, 0.43, 0.65, 0.84, 2.0];
+    const hyst = spec.topSpeedMs * 0.055;
+    if (gear < 5 && vFwd > spec.topSpeedMs * upThresholds[gear] && throttle > 0.15) {
+      gear += 1;
+      gearShiftTimer = 0.065;
+    } else if (gear > 1 && vFwd < Math.max(0, spec.topSpeedMs * upThresholds[gear - 1] - hyst)) {
+      gear -= 1;
+    }
+    if (Math.abs(vFwd) < 1.2 && throttle >= -0.05) {
+      gear = 1;
+    }
+  }
+  car.gear = gear;
+  car.gearShiftTimer = gearShiftTimer;
+
+  const gearTorqueMult = [1.38, 1.18, 1.06, 0.97, 0.90];
+  const activeGearMult = gear >= 1 ? gearTorqueMult[Math.min(4, gear - 1)] : 1.05;
+  const shiftDip = gearShiftTimer > 0 ? 0.68 : 1.0;
+
+  let longAccel = 0;
+  if (car.grounded) {
+    if (throttle > 0.06) {
+      const speedNorm = Math.max(0, Math.min(1.12, vFwd / Math.max(14, maxTopSpeed)));
+      const torqueScale = Math.max(0.28, 1.0 - 0.52 * speedNorm * speedNorm);
+      const turboBonus = isTurbo ? 21.5 : 0;
+      longAccel +=
+        (spec.engineForce * activeGearMult * torqueScale * shiftDip + turboBonus) * throttle;
+    } else if (throttle < -0.06) {
+      if (vFwd > 0.75) {
+        const brakeIntensity = Math.min(1, Math.abs(throttle));
+        longAccel -= spec.brakeForce * brakeIntensity * Math.min(1.15, 0.8 + 0.25 * surfaceGrip);
+      } else {
+        const revScale = Math.max(0.15, 1 - Math.abs(Math.min(0, vFwd) / maxRevSpeed));
+        longAccel += 19.5 * throttle * revScale;
+      }
+    } else {
+      longAccel -= Math.sign(vFwd) * Math.min(Math.abs(vFwd) * 0.95, 2.4);
+    }
+    longAccel -= surfaceBefore.proj.sample.slopeY * 8.5;
+  }
+
+  const aeroDrag = 0.0052 * surfaceBefore.dragMult * vFwd * Math.abs(vFwd);
+  const rollingDrag = 0.24 * surfaceBefore.dragMult * vFwd;
+  const vFwdNext = vFwd + (longAccel - aeroDrag - rollingDrag) * dt;
+
+  if (vFwd > 0.75 && throttle < -0.06 && vFwdNext < 0) {
+    vFwd = 0;
+  } else {
+    vFwd = vFwdNext;
+  }
+
+  if (vFwd > maxTopSpeed) {
+    vFwd = Math.max(maxTopSpeed, vFwd - 20 * dt);
+  } else if (vFwd < maxRevSpeed) {
+    vFwd = maxRevSpeed;
+  }
+  if (Math.abs(throttle) < 0.05 && Math.abs(vFwd) < 0.14) {
+    vFwd = 0;
+  }
+
+  const loadTransferLong = Math.max(-1, Math.min(1, longAccel / 26));
+  const frontLoadFactor = Math.max(0.75, Math.min(1.24, 1.0 - loadTransferLong * 0.18));
+  const rearLoadFactor = Math.max(0.72, Math.min(1.24, 1.0 + loadTransferLong * 0.18));
+
+  const absSpeed = Math.abs(vFwd);
+  const lowSpeedRamp = Math.min(1, absSpeed / 4.8);
+  const highSpeedTighten = 1 - Math.min(0.24, Math.max(0, absSpeed - 24) * 0.011);
+  const reverseSign = vFwd < -0.35 ? -1 : 1;
+
+  const visualSteerTarget = -steerInput * (0.48 * highSpeedTighten + 0.06);
+  car.steerAngle += (visualSteerTarget - car.steerAngle) * Math.min(1, dt * 15);
+
+  if (car.grounded && absSpeed > 0.2) {
+    const speedSlipPenalty = Math.max(
+      0.68,
+      1 - Math.max(0, absSpeed - 28) * (1 - Math.min(1.18, surfaceGrip) * 0.75) * 0.02,
+    );
+    const desiredYawVel =
+      -steerInput *
+      spec.steerAuthority *
+      lowSpeedRamp *
+      highSpeedTighten *
+      frontLoadFactor *
+      speedSlipPenalty *
+      reverseSign;
+
+    const yawResponse = spec.yawDamping * surfaceGrip;
+    car.yawVel += (desiredYawVel - car.yawVel) * Math.min(1, dt * yawResponse);
+  } else {
+    car.yawVel *= Math.pow(0.2, dt);
+  }
+
+  car.yaw = wrapAngle(car.yaw + car.yawVel * dt);
+
+  fwdX = Math.sin(car.yaw);
+  fwdZ = Math.cos(car.yaw);
+  rightX = fwdZ;
+  rightZ = -fwdX;
+
+  if (car.grounded) {
+    const worldVx = car.vx;
+    const worldVz = car.vz;
+    const curFwd = worldVx * fwdX + worldVz * fwdZ;
+    const curLat = worldVx * rightX + worldVz * rightZ;
+
+    const tractionAlign = Math.min(1, dt * (7.5 + surfaceGrip * 4.5));
+    vFwd = curFwd + (vFwd - curFwd) * tractionAlign;
+    vLat = curLat;
+
+    const maxLateralAccel = 26.5 * surfaceGrip * rearLoadFactor;
+    const restoringForce = -vLat * spec.cornerStiffness * surfaceGrip;
+    const clampedLatAccel = Math.max(-maxLateralAccel, Math.min(maxLateralAccel, restoringForce));
+    vLat += clampedLatAccel * dt;
+
+    const latDemand = Math.abs(vFwd * car.yawVel);
+    const gripThreshold = 24.0 * surfaceGrip;
+    if (latDemand > gripThreshold && absSpeed > 15) {
+      const excess = Math.min(1, (latDemand - gripThreshold) / 16);
+      vLat += Math.sign(car.yawVel) * excess * spec.oversteerBias * 6.5 * dt;
+      vFwd *= Math.max(0.93, 1 - excess * 0.18 * dt);
+    }
+
+    const slipAngleNorm = Math.min(1, Math.abs(vLat) / Math.max(5.5, absSpeed * 0.44));
+    car.slipRatio += (slipAngleNorm - car.slipRatio) * Math.min(1, dt * 10);
+    car.drifting = (car.slipRatio > 0.34 || surfaceBefore.onMud) && absSpeed > 12;
+  } else {
+    car.slipRatio *= Math.pow(0.15, dt);
+    car.drifting = false;
+  }
+  car.driftCharge = 0;
+
+  car.vx = fwdX * vFwd + rightX * vLat;
+  car.vz = fwdZ * vFwd + rightZ * vLat;
+  car.speed = vFwd;
+
+  const prevX = car.pos.x;
+  const prevZ = car.pos.z;
+  car.pos.x += car.vx * dt;
+  car.pos.z += car.vz * dt;
+
+  const proj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
+  car.onShortcut = proj.onShortcut;
+  car.sampleHint = proj.sample.idx;
+
+  let wallImpactSpeed = 0;
+  const maxLat = Math.max(1.5, proj.halfWidth - 1.05);
+  const sideSign = proj.signedLateral >= 0 ? 1 : -1;
+  const forkOpen = isForkJunctionOpen(proj.onShortcut, proj.sample.idx, sideSign);
+  if (proj.absLateral > maxLat && !forkOpen) {
+    car.pos.x = proj.sample.pos.x + proj.sample.right.x * sideSign * maxLat;
+    car.pos.z = proj.sample.pos.z + proj.sample.right.z * sideSign * maxLat;
+
+    const wallNx = -proj.sample.right.x * sideSign;
+    const wallNz = -proj.sample.right.z * sideSign;
+    const vn = car.vx * wallNx + car.vz * wallNz;
+    if (vn < 0) {
+      wallImpactSpeed = -vn;
+      const bounce = Math.min(5.5, -vn * 0.42);
+      car.vx += wallNx * (-vn + bounce);
+      car.vz += wallNz * (-vn + bounce);
+      car.vx *= 0.88;
+      car.vz *= 0.88;
+      car.suspVel -= Math.min(2.2, Math.abs(vn) * 0.25);
+    }
+
+    const trackYaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
+    const yawDiff = wrapAngle(trackYaw - car.yaw);
+    car.yaw = wrapAngle(car.yaw + yawDiff * Math.min(1, dt * (5.2 + spec.tireGrip * 0.6)));
+    car.speed = car.vx * Math.sin(car.yaw) + car.vz * Math.cos(car.yaw);
+  }
+
+  // Swept ramp collision (5 substeps along prev->next) so ultra-fast cars never tunnel through orange ramps
+  let onRampFloorY: number | null = null;
+  let rampSlopePitch = 0;
+  let launchedFromRamp = false;
+  for (const ramp of CIRCUIT_RAMPS) {
+    const rFwdX = Math.sin(ramp.yaw);
+    const rFwdZ = Math.cos(ramp.yaw);
+    const rRightX = -rFwdZ;
+    const rRightZ = rFwdX;
+
+    let hitRamp = false;
+    let bestU = 0;
+    for (let step = 1; step <= 5; step++) {
+      const frac = step / 5;
+      const sx = prevX + (car.pos.x - prevX) * frac;
+      const sz = prevZ + (car.pos.z - prevZ) * frac;
+      const dx = sx - ramp.pos.x;
+      const dz = sz - ramp.pos.z;
+      const localFwd = dx * rFwdX + dz * rFwdZ;
+      const localRight = dx * rRightX + dz * rRightZ;
+      if (
+        Math.abs(localRight) <= ramp.width * 0.58 &&
+        localFwd >= -ramp.length * 0.56 &&
+        localFwd <= ramp.length * 0.56
+      ) {
+        hitRamp = true;
+        const u = Math.max(0, Math.min(1, (localFwd + ramp.length * 0.5) / ramp.length));
+        if (u > bestU) bestU = u;
+      }
+    }
+
+    if (hitRamp) {
+      const endDx = car.pos.x - ramp.pos.x;
+      const endDz = car.pos.z - ramp.pos.z;
+      const endLocalFwd = endDx * rFwdX + endDz * rFwdZ;
+      const endU = Math.max(0, Math.min(1, (endLocalFwd + ramp.length * 0.5) / ramp.length));
+      const effectiveU = Math.max(bestU, endU);
+      const rampFloorCandidate = ramp.pos.y + 0.04 + endU * 1.48;
+
+      if (car.pos.y <= ramp.pos.y + 1.85 && car.velY <= 3.5) {
+        onRampFloorY = onRampFloorY === null ? rampFloorCandidate : Math.max(onRampFloorY, rampFloorCandidate);
+        rampSlopePitch = -Math.atan2(1.48, ramp.length);
+        const crossedLipAtSpeed = car.speed > 8 && (effectiveU >= 0.68 || endLocalFwd > ramp.length * 0.45);
+        if ((car.grounded || car.pos.y <= rampFloorCandidate + 0.55) && crossedLipAtSpeed) {
+          car.grounded = false;
+          car.velY = ramp.launchVelY;
+          const boostedFwd = Math.max(car.speed, ramp.boostSpeed);
+          car.vx = Math.sin(car.yaw) * boostedFwd;
+          car.vz = Math.cos(car.yaw) * boostedFwd;
+          car.speed = boostedFwd;
+          car.pos.y = Math.max(car.pos.y, ramp.pos.y + 1.56);
+          car.suspVel = 1.6;
+          launchedFromRamp = true;
+        }
+        break;
+      }
+    }
+  }
+
+  let landedImpact = 0;
+  const floorY = onRampFloorY !== null ? Math.max(proj.groundY, onRampFloorY) : proj.groundY;
+  if (!car.grounded && !launchedFromRamp) {
+    car.velY -= 23.5 * dt;
+    car.pos.y += car.velY * dt;
+    if (car.pos.y <= floorY + 0.08) {
+      const impactSpeed = -car.velY;
+      car.pos.y = floorY + 0.08;
+      if (impactSpeed > 3.5) {
+        car.suspVel -= Math.min(4.2, impactSpeed * 0.34);
+        landedImpact = impactSpeed;
+      }
+      car.velY = 0;
+      car.grounded = true;
+    }
+  } else if (!launchedFromRamp) {
+    const prevY = car.pos.y;
+    car.pos.y = floorY + 0.08;
+    const dy = car.pos.y - prevY;
+    car.suspVel -= Math.max(-2.0, Math.min(2.0, dy * 6));
+    car.velY = 0;
+  }
+
+  const suspForce = -spec.suspStiffness * car.suspPos - spec.suspDamping * car.suspVel;
+  car.suspVel += suspForce * dt;
+  car.suspPos = Math.max(-0.14, Math.min(0.14, car.suspPos + car.suspVel * dt));
+
+  const roadPitch = onRampFloorY !== null ? rampSlopePitch : -Math.atan(proj.sample.slopeY);
+  const dynamicPitch = Math.max(
+    -spec.maxPitchRad,
+    Math.min(spec.maxPitchRad, -(longAccel / 24) * spec.maxPitchRad + (isTurbo ? -0.025 : 0)),
+  );
+  const targetPitch =
+    roadPitch +
+    dynamicPitch +
+    (car.grounded ? 0 : Math.max(-0.22, Math.min(0.22, -car.velY * 0.015)));
+  const latAccelG = Math.max(-18, Math.min(18, vFwd * car.yawVel));
+  const targetRoll = Math.max(
+    -spec.maxRollRad,
+    Math.min(spec.maxRollRad, (latAccelG / 15) * spec.maxRollRad),
+  );
+  car.pitch += (targetPitch - car.pitch) * Math.min(1, dt * 11);
+  car.roll += (targetRoll - car.roll) * Math.min(1, dt * 11);
+
+  let hitBoostPad = false;
+  for (const pad of CIRCUIT_BOOST_PADS) {
+    const dx = car.pos.x - pad.pos.x;
+    const dz = car.pos.z - pad.pos.z;
+    if (dx * dx + dz * dz <= pad.radius * pad.radius) {
+      if (car.turboTimer < 1.2) {
+        car.turboTimer = 1.55;
+        const boosted = Math.max(car.speed, spec.topSpeedMs + 7.5);
+        car.vx = Math.sin(car.yaw) * boosted;
+        car.vz = Math.cos(car.yaw) * boosted;
+        car.speed = boosted;
+        hitBoostPad = true;
+      }
+      break;
+    }
+  }
+
+  return {
+    launchedFromRamp,
+    landedImpact,
+    hitBoostPad,
+    wallImpactSpeed,
+    onMud: surfaceBefore.onMud,
+    proj,
+  };
+}
+
+function wrapAngle(a: number): number {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
+}
+
+export const CAR_COLLISION_CIRCLE_OFFSET = 0.6;
+export const CAR_COLLISION_CIRCLE_RADIUS = 0.92;
+export const CAR_COLLISION_MIN_DIST = CAR_COLLISION_CIRCLE_RADIUS * 2;
+
+export interface CarCollisionBody {
+  carConfig: CarConfig;
+  pos: Vec3;
+  vx: number;
+  vz: number;
+  yaw: number;
+  yawVel: number;
+  speed: number;
+  suspVel: number;
+}
+
+export interface CarCollisionResult {
+  collided: boolean;
+  impactMag: number;
+  contactPos: Vec3;
+}
+
+export interface RemoteCarProxyState extends CarCollisionBody {
+  grounded: boolean;
+  onShortcut: boolean;
+  sampleHint: number;
+  finished?: boolean;
+}
+
+export function resolveCarBodyPair(
+  a: CarCollisionBody,
+  b: CarCollisionBody,
+): CarCollisionResult {
+  const dy = Math.abs(b.pos.y - a.pos.y);
+  if (dy >= 1.8) {
+    return {
+      collided: false,
+      impactMag: 0,
+      contactPos: { x: (a.pos.x + b.pos.x) * 0.5, y: a.pos.y + 0.7, z: (a.pos.z + b.pos.z) * 0.5 },
+    };
+  }
+
+  const centerDx = b.pos.x - a.pos.x;
+  const centerDz = b.pos.z - a.pos.z;
+  const maxReach = CAR_COLLISION_MIN_DIST + CAR_COLLISION_CIRCLE_OFFSET * 2 + 0.08;
+  if (centerDx * centerDx + centerDz * centerDz >= maxReach * maxReach) {
+    return {
+      collided: false,
+      impactMag: 0,
+      contactPos: { x: (a.pos.x + b.pos.x) * 0.5, y: a.pos.y + 0.7, z: (a.pos.z + b.pos.z) * 0.5 },
+    };
+  }
+
+  const afx = Math.sin(a.yaw) * CAR_COLLISION_CIRCLE_OFFSET;
+  const afz = Math.cos(a.yaw) * CAR_COLLISION_CIRCLE_OFFSET;
+  const bfx = Math.sin(b.yaw) * CAR_COLLISION_CIRCLE_OFFSET;
+  const bfz = Math.cos(b.yaw) * CAR_COLLISION_CIRCLE_OFFSET;
+
+  const minDist = CAR_COLLISION_MIN_DIST;
+  const minDistSq = minDist * minDist;
+  let bestD2 = minDistSq;
+  let bestDx = 0;
+  let bestDz = 0;
+  let bestAx = 0;
+  let bestAz = 0;
+  let bestBx = 0;
+  let bestBz = 0;
+  let found = false;
+
+  for (let ia = 0; ia < 2; ia++) {
+    const sa = ia === 0 ? 1 : -1;
+    const ax = a.pos.x + afx * sa;
+    const az = a.pos.z + afz * sa;
+    for (let ib = 0; ib < 2; ib++) {
+      const sb = ib === 0 ? 1 : -1;
+      const bx = b.pos.x + bfx * sb;
+      const bz = b.pos.z + bfz * sb;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestDx = dx;
+        bestDz = dz;
+        bestAx = ax;
+        bestAz = az;
+        bestBx = bx;
+        bestBz = bz;
+        found = true;
+      }
+    }
+  }
+
+  if (!found) {
+    return {
+      collided: false,
+      impactMag: 0,
+      contactPos: { x: (a.pos.x + b.pos.x) * 0.5, y: a.pos.y + 0.7, z: (a.pos.z + b.pos.z) * 0.5 },
+    };
+  }
+
+  const specA = getCarPhysicsSpec(a.carConfig.modelId);
+  const specB = getCarPhysicsSpec(b.carConfig.modelId);
+
+  let d = Math.sqrt(bestD2);
+  let nx: number;
+  let nz: number;
+  if (d > 0.02) {
+    nx = bestDx / d;
+    nz = bestDz / d;
+  } else {
+    const cd = Math.hypot(centerDx, centerDz);
+    if (cd > 0.02) {
+      nx = centerDx / cd;
+      nz = centerDz / cd;
+    } else {
+      nx = Math.cos(a.yaw);
+      nz = -Math.sin(a.yaw);
+    }
+    d = 0.02;
+  }
+
+  const invMassA = 1 / Math.max(0.4, specA.collisionMassFactor);
+  const invMassB = 1 / Math.max(0.4, specB.collisionMassFactor);
+  const invMassSum = invMassA + invMassB;
+
+  const overlap = (minDist - d) * 1.02;
+  a.pos.x -= nx * overlap * (invMassA / invMassSum);
+  a.pos.z -= nz * overlap * (invMassA / invMassSum);
+  b.pos.x += nx * overlap * (invMassB / invMassSum);
+  b.pos.z += nz * overlap * (invMassB / invMassSum);
+
+  const rvx = b.vx - a.vx;
+  const rvz = b.vz - a.vz;
+  const velAlongNormal = rvx * nx + rvz * nz;
+  let impactMag = 0;
+
+  if (velAlongNormal < 0) {
+    const restitution = 0.42;
+    const jImp = (-(1 + restitution) * velAlongNormal) / invMassSum;
+
+    a.vx -= jImp * invMassA * nx;
+    a.vz -= jImp * invMassA * nz;
+    b.vx += jImp * invMassB * nx;
+    b.vz += jImp * invMassB * nz;
+
+    impactMag = Math.abs(velAlongNormal);
+    if (impactMag > 2.4) {
+      a.vx *= 0.92;
+      a.vz *= 0.92;
+      b.vx *= 0.92;
+      b.vz *= 0.92;
+
+      const crossA = Math.sin(a.yaw) * nz - Math.cos(a.yaw) * nx;
+      const crossB = Math.sin(b.yaw) * (-nz) - Math.cos(b.yaw) * (-nx);
+      a.yawVel += crossA * Math.min(2.8, impactMag * 0.16) * (invMassA / invMassSum);
+      b.yawVel += crossB * Math.min(2.8, impactMag * 0.16) * (invMassB / invMassSum);
+
+      a.suspVel -= Math.min(1.6, impactMag * 0.12);
+      b.suspVel -= Math.min(1.6, impactMag * 0.12);
+    }
+    a.speed = a.vx * Math.sin(a.yaw) + a.vz * Math.cos(a.yaw);
+    b.speed = b.vx * Math.sin(b.yaw) + b.vz * Math.cos(b.yaw);
+  }
+
+  return {
+    collided: true,
+    impactMag,
+    contactPos: {
+      x: (bestAx + bestBx) * 0.5,
+      y: (a.pos.y + b.pos.y) * 0.5 + 0.7,
+      z: (bestAz + bestBz) * 0.5,
+    },
+  };
+}
+
+export function advanceRemoteCarProxy(body: RemoteCarProxyState, dt: number): void {
+  if (dt <= 0.0001 || body.finished) return;
+  if (!body.grounded) {
+    body.pos.x += body.vx * dt;
+    body.pos.z += body.vz * dt;
+    const proj = projectToCircuit(body.pos.x, body.pos.z, body.onShortcut, body.sampleHint);
+    body.onShortcut = proj.onShortcut;
+    body.sampleHint = proj.sample.idx;
+    return;
+  }
+
+  const dYaw = Math.max(-0.45, Math.min(0.45, body.yawVel * dt));
+  const halfCos = Math.cos(dYaw * 0.5);
+  const halfSin = Math.sin(dYaw * 0.5);
+  const mvx = body.vx * halfCos + body.vz * halfSin;
+  const mvz = body.vz * halfCos - body.vx * halfSin;
+
+  body.pos.x += mvx * dt;
+  body.pos.z += mvz * dt;
+
+  const fullCos = Math.cos(dYaw);
+  const fullSin = Math.sin(dYaw);
+  const nvx = body.vx * fullCos + body.vz * fullSin;
+  const nvz = body.vz * fullCos - body.vx * fullSin;
+  body.vx = nvx;
+  body.vz = nvz;
+  body.yaw = wrapAngle(body.yaw + dYaw);
+  body.yawVel *= Math.exp(-2.4 * dt);
+
+  const proj = projectToCircuit(body.pos.x, body.pos.z, body.onShortcut, body.sampleHint);
+  body.onShortcut = proj.onShortcut;
+  body.sampleHint = proj.sample.idx;
+
+  const maxLat = Math.max(1.5, proj.halfWidth - 1.05);
+  const sideSign = proj.signedLateral >= 0 ? 1 : -1;
+  if (proj.absLateral > maxLat && !isForkJunctionOpen(proj.onShortcut, proj.sample.idx, sideSign)) {
+    body.pos.x = proj.sample.pos.x + proj.sample.right.x * sideSign * maxLat;
+    body.pos.z = proj.sample.pos.z + proj.sample.right.z * sideSign * maxLat;
+    const wallNx = -proj.sample.right.x * sideSign;
+    const wallNz = -proj.sample.right.z * sideSign;
+    const vn = body.vx * wallNx + body.vz * wallNz;
+    if (vn < 0) {
+      body.vx -= wallNx * vn;
+      body.vz -= wallNz * vn;
+    }
+  }
+  body.pos.y = proj.groundY + 0.08;
+  body.speed = body.vx * Math.sin(body.yaw) + body.vz * Math.cos(body.yaw);
+}
+
+export const INTRO_TRACK_PHASE_SEC = 1.55;
+export const INTRO_CAR_STEP_SEC = 1.45;
+export const INTRO_LINEUP_PHASE_SEC = 1.65;
+
+export function getCarChaosIntroDurationMs(playerCount: number): number {
+  const count = Math.max(1, playerCount);
+  return Math.round((INTRO_TRACK_PHASE_SEC + count * INTRO_CAR_STEP_SEC + INTRO_LINEUP_PHASE_SEC) * 1000);
+}
+
+export class CarChaosWorld {
+  public status: 'intro' | 'countdown' | 'playing' | 'finished' = 'intro';
+  public countdownTimer = 3.2;
+  public introElapsedMs = 0;
+  public introDurationMs: number;
+  public elapsedMs = 0;
+  public raceElapsedMs = 0;
+  public tick = 0;
+
+  public totalLaps: number;
+  public totalDurationMs: number;
+  public timeRemainingMs: number;
+  public finishCountdownMs: number | null = null;
+  public winnerPlayerId: string | null = null;
+  public weather: CircuitWeather = 'sunny';
+  public timeOfDay: CircuitTimeOfDay = 'day';
+  public trackId: CircuitTrackId = 'classic';
+
+  private cars: InternalCar[] = [];
+  private itemBoxes: CarItemBoxState[] = [];
+  private allowedPowerups: CarPowerupKind[] = [...POWERUP_POOL];
+  private disabledPowerupSet: Set<CarPowerupKind> = new Set();
+  private finishedCounter = 0;
+  private projectiles: SimProjectile[] = [];
+  private bombs: SimBomb[] = [];
+  private lightningStrikes: SimLightning[] = [];
+  private shockwaves: SimShockwave[] = [];
+  private pendingEvents: GameEvent[] = [];
+  private seq = 1;
+  private lastBoxesSig = '';
+  private pendingBoxesDirty = false;
+  private fixedStep = false;
+  private physicsAcc = 0;
+  public simStep = 0;
+  private perfOriginMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  private playerRttMs: Map<string, number> = new Map();
+  private historyRing: Array<{
+    elapsedMs: number;
+    cars: Map<string, { pos: Vec3; yaw: number; progress: number; destroyed: boolean; finished: boolean }>;
+  }> = [];
+
+  constructor(players: CarPlayerInit[], settings: CarChaosSettings, fixedStep = false) {
+    this.trackId = normalizeCircuitTrackId(settings.trackId);
+    setCircuitTrack(this.trackId);
+    this.fixedStep = fixedStep;
+    this.totalLaps = settings.laps || 3;
+    this.totalDurationMs = (settings.durationMinutes || 5) * 60_000;
+    this.timeRemainingMs = this.totalDurationMs;
+    this.introDurationMs = getCarChaosIntroDurationMs(players.length);
+    this.weather = settings.weather || 'sunny';
+    this.timeOfDay = settings.timeOfDay || 'day';
+
+    this.disabledPowerupSet = new Set(settings.disabledPowerups || []);
+    this.allowedPowerups = POWERUP_POOL.filter((k) => !this.disabledPowerupSet.has(k));
+
+    this.cars = players.map((p, idx) => {
+      const slot = getStartGridSlot(idx);
+      const proj = projectToCircuit(slot.pos.x, slot.pos.z, false);
+      return {
+        playerId: p.playerId,
+        username: p.username,
+        skin: p.skin,
+        carConfig: normalizeCarConfig(p.carConfig || DEFAULT_CAR_CONFIG),
+        slotIndex: idx,
+        connected: true,
+        pos: { ...slot.pos },
+        vx: 0,
+        vz: 0,
+        velY: 0,
+        yaw: slot.yaw,
+        yawVel: 0,
+        speed: 0,
+        gear: 1,
+        gearShiftTimer: 0,
+        steerAngle: 0,
+        grounded: true,
+        onShortcut: false,
+        onMud: false,
+        sampleHint: proj.sample.idx,
+        pitch: 0,
+        roll: 0,
+        suspPos: 0,
+        suspVel: 0,
+        slipRatio: 0,
+        drifting: false,
+        driftCharge: 0,
+        hp: 100,
+        maxHp: 100,
+        heldItem: null,
+        heldItem2: null,
+        turboTimer: 0,
+        shieldTimer: 0,
+        slowTimer: 0,
+        hitTimer: 0,
+        repairTimer: 0,
+        destroyedTimer: 0,
+        invulnTimer: 0,
+        virtualLap: 0,
+        prevProgressT: proj.lapProgressT,
+        progress: proj.lapProgressT - 1,
+        rank: idx + 1,
+        finished: false,
+        finishTimeMs: null,
+        finishOrder: 0,
+        isBot: Boolean(p.isBot || p.playerId.startsWith('carbot_')),
+        input: {
+          seq: 0,
+          moveX: 0,
+          moveZ: 0,
+          cameraYaw: 0,
+          jump: false,
+          roll: false,
+          grab: false,
+          drift: false,
+          useItem: false,
+          useItem2: false,
+        },
+        inputByStep: new Map(),
+        highestEnqueuedSeq: 0,
+        lastInputSeq: 0,
+        queuedUseItem: false,
+        queuedUseItem2: false,
+        prevUseItem: false,
+        prevUseItem2: false,
+        prevDrift: false,
+        wallCooldown: 0,
+        colDmgCooldown: 0,
+        wrongWayTimer: 0,
+        notice: '',
+        noticeTimer: 0,
+        disconnectSec: 0,
+        timeSinceInputSec: 0,
+      };
+    });
+
+    if (this.allowedPowerups.length === 0) {
+      this.itemBoxes = [];
+    } else {
+      this.itemBoxes = CIRCUIT_ITEM_BOXES.map((b, idx) => ({
+        id: b.id,
+        kind: this.disabledPowerupSet.has(b.defaultKind)
+          ? this.allowedPowerups[idx % this.allowedPowerups.length]
+          : b.defaultKind,
+        pos: { x: b.pos.x, y: b.pos.y + 1.05, z: b.pos.z },
+        active: true,
+        respawnTimer: 0,
+      }));
+    }
+  }
+
+  public setInput(playerId: string, input: PlayerInput): void {
+    setCircuitTrack(this.trackId);
+    const c = this.cars.find((p) => p.playerId === playerId);
+    if (!c) return;
+
+    const clampAxis = (v: number | undefined) =>
+      Math.max(-1, Math.min(1, Number.isFinite(v) ? (v as number) : 0));
+
+    if (this.fixedStep && this.status === 'playing' && Array.isArray(input.steps) && input.steps.length > 0) {
+      let lastStep: PlayerInputStep | null = null;
+      for (const raw of input.steps) {
+        if (!raw || typeof raw.seq !== 'number') continue;
+        const stepNum = Math.round(raw.seq);
+        if (stepNum <= 0) continue;
+        const st: PlayerInputStep = {
+          seq: stepNum,
+          moveX: clampAxis(raw.moveX),
+          moveZ: clampAxis(raw.moveZ),
+          useItem: Boolean(raw.useItem),
+          useItem2: Boolean(raw.useItem2),
+        };
+        if (stepNum > c.highestEnqueuedSeq) {
+          c.highestEnqueuedSeq = stepNum;
+          lastStep = st;
+        }
+        if (stepNum <= this.simStep) {
+          // Late packet for a step already simulated: still preserve item-use button edges cleanly
+          if (stepNum > c.lastInputSeq) {
+            if (st.useItem) c.queuedUseItem = true;
+            if (st.useItem2) c.queuedUseItem2 = true;
+            c.lastInputSeq = stepNum;
+          }
+          continue;
+        }
+        if (stepNum > this.simStep + 32) continue;
+        c.inputByStep.set(stepNum, st);
+      }
+      if (c.inputByStep.size > 32) {
+        for (const k of c.inputByStep.keys()) {
+          if (k <= this.simStep) c.inputByStep.delete(k);
+        }
+      }
+      c.timeSinceInputSec = 0;
+      if (lastStep) {
+        c.input = {
+          ...c.input,
+          moveX: lastStep.moveX,
+          moveZ: lastStep.moveZ,
+        };
+      }
+      return;
+    }
+
+    if (this.status !== 'playing') {
+      c.inputByStep.clear();
+    }
+    c.timeSinceInputSec = 0;
+    c.input = {
+      ...input,
+      moveX: clampAxis(input.moveX),
+      moveZ: clampAxis(input.moveZ),
+    };
+    if (input.useItem) c.queuedUseItem = true;
+    if (input.useItem2) c.queuedUseItem2 = true;
+    if (typeof input.seq === 'number' && input.seq > c.lastInputSeq) {
+      c.lastInputSeq = input.seq;
+    }
+  }
+
+  public setPlayerConnected(playerId: string, connected: boolean): void {
+    const c = this.cars.find((p) => p.playerId === playerId);
+    if (c) {
+      c.connected = connected;
+      if (connected) {
+        c.disconnectSec = 0;
+        c.timeSinceInputSec = 0;
+      }
+    }
+  }
+
+  public setPlayerRtt(playerId: string, rttMs: number): void {
+    if (!Number.isFinite(rttMs)) return;
+    this.playerRttMs.set(playerId, Math.max(0, Math.min(250, rttMs)));
+  }
+
+  private getLagCompensatedCarPose(
+    target: InternalCar,
+    attackerId: string,
+  ): { pos: Vec3; yaw: number; progress: number } {
+    const rttMs = this.playerRttMs.get(attackerId) ?? 0;
+    const rewindMs = Math.min(180, Math.max(0, rttMs * 0.5));
+    if (rewindMs < 12 || this.historyRing.length < 2) {
+      return { pos: target.pos, yaw: target.yaw, progress: target.progress };
+    }
+    const targetElapsed = this.raceElapsedMs - rewindMs;
+    for (let i = this.historyRing.length - 1; i >= 0; i--) {
+      const frame = this.historyRing[i];
+      if (frame.elapsedMs <= targetElapsed || i === 0) {
+        const next = this.historyRing[Math.min(this.historyRing.length - 1, i + 1)];
+        const c0 = frame.cars.get(target.playerId);
+        const c1 = next.cars.get(target.playerId);
+        if (c0 && c1 && next.elapsedMs > frame.elapsedMs) {
+          const t = Math.max(
+            0,
+            Math.min(1, (targetElapsed - frame.elapsedMs) / (next.elapsedMs - frame.elapsedMs)),
+          );
+          return {
+            pos: {
+              x: c0.pos.x + (c1.pos.x - c0.pos.x) * t,
+              y: c0.pos.y + (c1.pos.y - c0.pos.y) * t,
+              z: c0.pos.z + (c1.pos.z - c0.pos.z) * t,
+            },
+            yaw: wrapAngle(c0.yaw + wrapAngle(c1.yaw - c0.yaw) * t),
+            progress: c0.progress + (c1.progress - c0.progress) * t,
+          };
+        }
+        if (c0) return { pos: c0.pos, yaw: c0.yaw, progress: c0.progress };
+        break;
+      }
+    }
+    return { pos: target.pos, yaw: target.yaw, progress: target.progress };
+  }
+
+  private updateBoxesDirty(): boolean {
+    let boxesSig = '';
+    for (let i = 0; i < this.itemBoxes.length; i++) {
+      const b = this.itemBoxes[i];
+      boxesSig += b.active ? '1' : '0';
+      boxesSig += b.kind[0];
+    }
+    if (boxesSig !== this.lastBoxesSig) {
+      this.lastBoxesSig = boxesSig;
+      this.pendingBoxesDirty = true;
+    }
+    return this.pendingBoxesDirty;
+  }
+
+  public advanceTick(dt: number): { finishedNow: boolean; hasEvents: boolean; boxesDirty: boolean } {
+    setCircuitTrack(this.trackId);
+    const maxFrameDt = this.fixedStep ? 0.08 : 0.05;
+    const safeDt = Math.min(maxFrameDt, Math.max(0.001, dt));
+    this.tick += 1;
+    this.elapsedMs += safeDt * 1000;
+
+    if (this.status === 'intro') {
+      this.introElapsedMs += safeDt * 1000;
+      if (this.introElapsedMs >= this.introDurationMs) {
+        this.introElapsedMs = this.introDurationMs;
+        this.status = 'countdown';
+        this.countdownTimer = 3.2;
+      }
+      return { finishedNow: false, hasEvents: this.pendingEvents.length > 0, boxesDirty: this.updateBoxesDirty() };
+    }
+
+    if (this.status === 'countdown') {
+      this.countdownTimer -= safeDt;
+      if (this.countdownTimer <= 0) {
+        this.status = 'playing';
+        this.physicsAcc = 0;
+      }
+      return { finishedNow: false, hasEvents: this.pendingEvents.length > 0, boxesDirty: this.updateBoxesDirty() };
+    }
+
+    if (this.status === 'finished') {
+      return { finishedNow: false, hasEvents: this.pendingEvents.length > 0, boxesDirty: this.updateBoxesDirty() };
+    }
+
+    let finishedNow = false;
+    if (this.fixedStep) {
+      this.physicsAcc = Math.min(CAR_FIXED_DT * 4, this.physicsAcc + safeDt);
+      while (this.physicsAcc >= CAR_FIXED_DT - 1e-6) {
+        const nextSimStep = this.simStep + 1;
+        for (const car of this.cars) {
+          if (car.isBot) continue;
+          if (!car.connected) {
+            car.disconnectSec += CAR_FIXED_DT;
+          } else {
+            car.disconnectSec = 0;
+          }
+
+          if (car.inputByStep.size > 0) {
+            for (const [stepKey, stepVal] of car.inputByStep.entries()) {
+              if (stepKey < nextSimStep) {
+                if (stepVal.useItem) car.queuedUseItem = true;
+                if (stepVal.useItem2) car.queuedUseItem2 = true;
+                car.inputByStep.delete(stepKey);
+              }
+            }
+          }
+
+          const exact = car.inputByStep.get(nextSimStep);
+          if (exact) {
+            car.inputByStep.delete(nextSimStep);
+            car.input = {
+              ...car.input,
+              seq: nextSimStep,
+              moveX: exact.moveX,
+              moveZ: exact.moveZ,
+              useItem: Boolean(exact.useItem),
+              useItem2: Boolean(exact.useItem2),
+            };
+            car.lastInputSeq = nextSimStep;
+            car.timeSinceInputSec = 0;
+          } else {
+            car.input.useItem = false;
+            car.input.useItem2 = false;
+            car.timeSinceInputSec += CAR_FIXED_DT;
+            // Packet-loss & transient disconnect stabilization: release held turn & keep lane safely
+            if (!car.connected || car.timeSinceInputSec > 0.35) {
+              car.input.moveX *= Math.exp(-8 * CAR_FIXED_DT);
+              if (Math.abs(car.input.moveX) < 0.02) car.input.moveX = 0;
+              if (!car.connected || car.timeSinceInputSec > 0.75) {
+                const proj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
+                const trackYaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
+                const yawDiff = wrapAngle(trackYaw - car.yaw);
+                car.input.moveX = Math.max(-0.7, Math.min(0.7, -yawDiff * 1.4));
+                car.input.moveZ = -0.55;
+              }
+            }
+          }
+        }
+        finishedNow = this.stepPlayingSubstep(CAR_FIXED_DT);
+        this.physicsAcc -= CAR_FIXED_DT;
+        if (finishedNow) break;
+      }
+    } else {
+      finishedNow = this.stepPlayingSubstep(safeDt);
+    }
+
+    return {
+      finishedNow,
+      hasEvents: this.pendingEvents.length > 0,
+      boxesDirty: this.updateBoxesDirty(),
+    };
+  }
+
+  public flushSnapshot(
+    includeCosmetics = false,
+    compactTick = true,
+  ): { snapshot: MatchSnapshot; includeBoxes: boolean } {
+    setCircuitTrack(this.trackId);
+    this.updateBoxesDirty();
+    const forceFull = this.status === 'finished' || includeCosmetics || !compactTick;
+    const includeBoxes = forceFull || this.pendingBoxesDirty || this.tick % 30 === 0;
+    const snapshot = this.getSnapshot(
+      undefined,
+      this.status === 'finished' ? true : includeCosmetics,
+      this.status === 'finished' ? false : compactTick,
+      includeBoxes,
+    );
+    this.pendingEvents = [];
+    if (includeBoxes) {
+      this.pendingBoxesDirty = false;
+    }
+    return { snapshot, includeBoxes };
+  }
+
+  public step(dt: number, includeCosmetics = true, compactTick = false): MatchSnapshot {
+    setCircuitTrack(this.trackId);
+    this.pendingEvents = [];
+    const { finishedNow } = this.advanceTick(dt);
+    return this.flushSnapshot(
+      finishedNow ? true : includeCosmetics,
+      finishedNow ? false : compactTick,
+    ).snapshot;
+  }
+
+  private stepPlayingSubstep(subDt: number): boolean {
+    this.simStep += 1;
+    if (this.fixedStep) {
+      this.raceElapsedMs = this.simStep * (1000 / 60);
+    } else {
+      this.raceElapsedMs += subDt * 1000;
+    }
+    this.timeRemainingMs = Math.max(0, this.totalDurationMs - this.raceElapsedMs);
+
+    if (this.finishCountdownMs !== null) {
+      this.finishCountdownMs = Math.max(0, this.finishCountdownMs - subDt * 1000);
+    }
+
+    // Step item pickups and rotate powerup kind cleanly on respawn
+    if (this.allowedPowerups.length > 0) {
+      for (const box of this.itemBoxes) {
+        if (!box.active) {
+          box.respawnTimer -= subDt;
+          if (box.respawnTimer <= 0) {
+            box.active = true;
+            box.respawnTimer = 0;
+            box.kind =
+              this.allowedPowerups[Math.floor(Math.random() * this.allowedPowerups.length)];
+          }
+        }
+      }
+    }
+
+    // Step cars
+    for (const car of this.cars) {
+      this.stepCar(car, subDt);
+    }
+
+    // Car-to-car elastic collisions
+    this.resolveCarCollisions();
+
+    // Step projectiles, bombs, shockwaves, lightning strikes
+    this.stepProjectiles(subDt);
+    this.stepBombs(subDt);
+    this.stepShockwaves(subDt);
+    this.stepLightningStrikes(subDt);
+
+    // Update rankings
+    this.updateStandings();
+
+    // Record lag-compensation transform snapshot ring (~400ms history at 60Hz)
+    const carFrame = new Map<
+      string,
+      { pos: Vec3; yaw: number; progress: number; destroyed: boolean; finished: boolean }
+    >();
+    for (const c of this.cars) {
+      carFrame.set(c.playerId, {
+        pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z },
+        yaw: c.yaw,
+        progress: c.progress,
+        destroyed: c.destroyedTimer > 0,
+        finished: c.finished,
+      });
+    }
+    this.historyRing.push({ elapsedMs: this.raceElapsedMs, cars: carFrame });
+    if (this.historyRing.length > 26) {
+      this.historyRing.shift();
+    }
+
+    // Check match completion (keep a 15s grace window for transient disconnects so brief hiccups never abort the race)
+    const allFinished = this.cars.every(
+      (c) => c.finished || (!c.connected && c.disconnectSec >= 15),
+    );
+    if (
+      allFinished ||
+      this.timeRemainingMs <= 0 ||
+      (this.finishCountdownMs !== null && this.finishCountdownMs <= 0)
+    ) {
+      this.status = 'finished';
+      if (!this.winnerPlayerId && this.cars.length > 0) {
+        const sorted = [...this.cars].sort((a, b) => a.rank - b.rank);
+        this.winnerPlayerId = sorted[0].playerId;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private setCarNotice(car: InternalCar, msg: string, sec = 2.4): void {
+    car.notice = msg;
+    car.noticeTimer = sec;
+  }
+
+  private stepCar(car: InternalCar, dt: number): void {
+    if (car.noticeTimer > 0) {
+      car.noticeTimer = Math.max(0, car.noticeTimer - dt);
+      if (car.noticeTimer <= 0) car.notice = '';
+    }
+
+    car.turboTimer = Math.max(0, car.turboTimer - dt);
+    car.shieldTimer = Math.max(0, car.shieldTimer - dt);
+    car.slowTimer = Math.max(0, car.slowTimer - dt);
+    car.hitTimer = Math.max(0, car.hitTimer - dt);
+    car.repairTimer = Math.max(0, car.repairTimer - dt);
+    car.invulnTimer = Math.max(0, car.invulnTimer - dt);
+    car.wallCooldown = Math.max(0, car.wallCooldown - dt);
+    car.colDmgCooldown = Math.max(0, car.colDmgCooldown - dt);
+
+    // Destroyed / demolition skid & grounded recovery state
+    if (car.destroyedTimer > 0) {
+      car.destroyedTimer = Math.max(0, car.destroyedTimer - dt);
+      const dec = Math.pow(0.14, dt);
+      car.vx *= dec;
+      car.vz *= dec;
+      car.pos.x += car.vx * dt;
+      car.pos.z += car.vz * dt;
+      const wreckProj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
+      car.onShortcut = wreckProj.onShortcut;
+      car.sampleHint = wreckProj.sample.idx;
+      const maxWreckLat = Math.max(1.5, wreckProj.halfWidth - 1.15);
+      if (wreckProj.absLateral > maxWreckLat) {
+        const sign = wreckProj.signedLateral >= 0 ? 1 : -1;
+        car.pos.x = wreckProj.sample.pos.x + wreckProj.sample.right.x * sign * maxWreckLat;
+        car.pos.z = wreckProj.sample.pos.z + wreckProj.sample.right.z * sign * maxWreckLat;
+        car.vx *= 0.4;
+        car.vz *= 0.4;
+      }
+      if (!car.grounded || car.pos.y > wreckProj.groundY + 0.14) {
+        car.velY -= 23.5 * dt;
+        car.pos.y += car.velY * dt;
+        if (car.pos.y <= wreckProj.groundY + 0.08) {
+          car.pos.y = wreckProj.groundY + 0.08;
+          car.velY = 0;
+          car.grounded = true;
+        }
+      } else {
+        car.pos.y = wreckProj.groundY + 0.08;
+        car.velY = 0;
+      }
+      car.speed = Math.hypot(car.vx, car.vz);
+      car.yawVel *= dec;
+      car.drifting = false;
+      car.driftCharge = 0;
+      car.slipRatio = 0;
+      car.onMud = false;
+      if (car.destroyedTimer <= 0) {
+        car.pos.x = wreckProj.sample.pos.x;
+        car.pos.y = wreckProj.sample.pos.y + 0.08;
+        car.pos.z = wreckProj.sample.pos.z;
+        car.vx = 0;
+        car.vz = 0;
+        car.velY = 0;
+        car.yawVel = 0;
+        car.speed = 0;
+        car.gear = 1;
+        car.gearShiftTimer = 0;
+        car.pitch = 0;
+        car.roll = 0;
+        car.suspPos = 0;
+        car.suspVel = 0;
+        car.grounded = true;
+        car.yaw = Math.atan2(wreckProj.sample.dir.x, wreckProj.sample.dir.z);
+        car.hp = 85;
+        car.invulnTimer = 2.5;
+        car.slowTimer = 0;
+        this.setCarNotice(car, 'Auto riparata e rimessa in pista!', 2.2);
+        this.pendingEvents.push({ type: 'car_respawn', playerId: car.playerId, pos: { ...car.pos } });
+      }
+      return;
+    }
+
+    if (car.finished) {
+      this.stepFinishedCarParking(car, dt);
+      car.progress = this.totalLaps + (1_000_000 - (car.finishTimeMs || 999_999)) / 1_000_000;
+      return;
+    }
+
+    const useItemNow = Boolean(car.input.useItem) || car.queuedUseItem;
+    car.queuedUseItem = false;
+    if (useItemNow && !car.prevUseItem && car.heldItem && !car.finished) {
+      this.activatePowerup(car, car.heldItem);
+      car.heldItem = null;
+    }
+    car.prevUseItem = Boolean(car.input.useItem);
+
+    const useItem2Now = Boolean(car.input.useItem2) || car.queuedUseItem2;
+    car.queuedUseItem2 = false;
+    if (useItem2Now && !car.prevUseItem2 && car.heldItem2 && !car.finished) {
+      this.activatePowerup(car, car.heldItem2);
+      car.heldItem2 = null;
+    }
+    car.prevUseItem2 = Boolean(car.input.useItem2);
+    car.prevDrift = false;
+
+    const res = stepCarPhysicsKinematics(car, car.input, dt, false);
+    let proj = res.proj;
+    car.onMud = res.onMud;
+    if (res.launchedFromRamp) {
+      this.pendingEvents.push({ type: 'car_jump', playerId: car.playerId, pos: { ...car.pos } });
+    }
+    if (res.landedImpact > 3.5) {
+      this.pendingEvents.push({ type: 'car_land', playerId: car.playerId, pos: { ...car.pos } });
+    }
+    if (res.hitBoostPad) {
+      this.pendingEvents.push({ type: 'car_turbo', playerId: car.playerId, pos: { ...car.pos } });
+    }
+
+    // Guardrail impact energy loss
+    if (!car.finished && res.wallImpactSpeed > 5.5 && car.wallCooldown <= 0) {
+      const dmg = Math.round(Math.min(18, Math.max(4, (res.wallImpactSpeed - 4.5) * 0.7)));
+      car.wallCooldown = 0.55;
+      this.applyCrashDamage(car, dmg, `Urto staccionata! -${dmg} Energia`);
+      if (car.destroyedTimer > 0) return;
+    }
+
+    // Wrong-way ("contromano") detection & automatic forward repositioning
+    if (!car.finished && car.grounded) {
+      const fwdDot =
+        Math.sin(car.yaw) * proj.sample.dir.x + Math.cos(car.yaw) * proj.sample.dir.z;
+      const velDot = car.vx * proj.sample.dir.x + car.vz * proj.sample.dir.z;
+      if (fwdDot < -0.22 && (velDot < -2.0 || Math.abs(car.speed) > 3.5)) {
+        car.wrongWayTimer += dt;
+        if (car.wrongWayTimer > 0.22 && car.noticeTimer <= 0.1) {
+          this.setCarNotice(car, 'Contromano! Girati!', 0.65);
+        }
+        if (car.wrongWayTimer >= 0.72 || (velDot < -7.5 && fwdDot < -0.45)) {
+          const safeLat = Math.max(
+            -proj.halfWidth * 0.45,
+            Math.min(proj.halfWidth * 0.45, proj.signedLateral),
+          );
+          car.pos.x = proj.sample.pos.x + proj.sample.right.x * safeLat;
+          car.pos.z = proj.sample.pos.z + proj.sample.right.z * safeLat;
+          car.pos.y = proj.groundY + 0.08;
+          car.yaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
+          car.yawVel = 0;
+          car.speed = 9;
+          car.vx = Math.sin(car.yaw) * 9;
+          car.vz = Math.cos(car.yaw) * 9;
+          car.wrongWayTimer = 0;
+          this.setCarNotice(car, 'Contromano! Auto riposizionata', 1.8);
+          this.pendingEvents.push({ type: 'car_respawn', playerId: car.playerId, pos: { ...car.pos } });
+          proj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
+        }
+      } else {
+        car.wrongWayTimer = Math.max(0, car.wrongWayTimer - dt * 2.2);
+      }
+    } else {
+      car.wrongWayTimer = 0;
+    }
+
+    // Check visible 3D Powerup Pickups (fills slot 1, then slot 2)
+    if (!car.finished && (!car.heldItem || !car.heldItem2)) {
+      for (const box of this.itemBoxes) {
+        if (!box.active) continue;
+        const dx = car.pos.x - box.pos.x;
+        const dz = car.pos.z - box.pos.z;
+        if (dx * dx + dz * dz <= 2.45 * 2.45 && Math.abs(car.pos.y - box.pos.y) < 2.6) {
+          if (!car.heldItem) {
+            car.heldItem = box.kind;
+          } else if (!car.heldItem2) {
+            car.heldItem2 = box.kind;
+          }
+          box.active = false;
+          box.respawnTimer = 6.0;
+          this.pendingEvents.push({ type: 'car_box', playerId: car.playerId, pos: { ...box.pos } });
+          break;
+        }
+      }
+    }
+
+    // Lap crossing check
+    if (!car.finished) {
+      const curT = proj.lapProgressT;
+      if (car.prevProgressT > 0.78 && curT < 0.22) {
+        car.virtualLap += 1;
+        if (car.virtualLap > this.totalLaps) {
+          car.finished = true;
+          car.finishTimeMs = Math.round(this.raceElapsedMs);
+          this.finishedCounter += 1;
+          car.finishOrder = this.finishedCounter;
+          car.heldItem = null;
+          car.heldItem2 = null;
+          car.turboTimer = 0;
+          car.drifting = false;
+          if (!this.winnerPlayerId) {
+            this.winnerPlayerId = car.playerId;
+            this.finishCountdownMs = 30_000;
+          }
+          this.setCarNotice(car, `${car.finishOrder}° Posto!`, 4.0);
+          this.pendingEvents.push({ type: 'finish', playerId: car.playerId, pos: { ...car.pos } });
+        } else if (car.virtualLap >= 2) {
+          this.setCarNotice(car, `Giro ${car.virtualLap}/${this.totalLaps}!`, 2.2);
+          this.pendingEvents.push({ type: 'car_lap', playerId: car.playerId, pos: { ...car.pos } });
+        }
+      } else if (car.prevProgressT < 0.22 && curT > 0.78 && car.virtualLap > 0) {
+        car.virtualLap = Math.max(0, car.virtualLap - 1);
+      }
+      car.prevProgressT = curT;
+      car.progress = car.virtualLap <= 0 ? curT - 1 : car.virtualLap - 1 + curT;
+    } else {
+      car.progress = this.totalLaps + (1_000_000 - (car.finishTimeMs || 999_999)) / 1_000_000;
+    }
+  }
+
+  private stepFinishedCarParking(car: InternalCar, dt: number): void {
+    const slot = getFinishParkingSlot(Math.max(0, (car.finishOrder || 1) - 1));
+    const dx = slot.pos.x - car.pos.x;
+    const dz = slot.pos.z - car.pos.z;
+    const dist = Math.hypot(dx, dz);
+
+    car.drifting = false;
+    car.turboTimer = 0;
+    car.slowTimer = 0;
+    car.onMud = false;
+    car.gear = 1;
+
+    if (dist > 1.35) {
+      const targetYaw = Math.atan2(dx, dz);
+      const diff = wrapAngle(targetYaw - car.yaw);
+      car.steerAngle = Math.max(-0.4, Math.min(0.4, -diff * 0.8));
+      car.yaw = wrapAngle(car.yaw + diff * Math.min(1, dt * 6.5));
+      const desiredSpeed = Math.min(24, Math.max(6.5, dist * 1.45));
+      car.speed = car.speed + (desiredSpeed - car.speed) * Math.min(1, dt * 3.8);
+      car.vx = Math.sin(car.yaw) * car.speed;
+      car.vz = Math.cos(car.yaw) * car.speed;
+      car.pos.x += car.vx * dt;
+      car.pos.z += car.vz * dt;
+      const proj = projectToCircuit(car.pos.x, car.pos.z, false, car.sampleHint);
+      car.sampleHint = proj.sample.idx;
+      car.pos.y = proj.groundY + 0.08;
+      car.pitch *= Math.pow(0.05, dt);
+      car.roll = Math.max(-0.06, Math.min(0.06, diff * 0.12));
+    } else {
+      const settle = Math.min(1, dt * 5.2);
+      car.pos.x += dx * settle;
+      car.pos.z += dz * settle;
+      car.pos.y = slot.pos.y;
+      car.yaw = wrapAngle(car.yaw + wrapAngle(slot.yaw - car.yaw) * settle);
+      car.steerAngle *= Math.pow(0.04, dt);
+      car.speed = Math.max(0, car.speed - 26 * dt);
+      car.vx = Math.sin(car.yaw) * car.speed;
+      car.vz = Math.cos(car.yaw) * car.speed;
+      car.pitch *= Math.pow(0.03, dt);
+      car.roll *= Math.pow(0.03, dt);
+    }
+    car.suspPos *= Math.pow(0.04, dt);
+    car.suspVel = 0;
+  }
+
+  private resolveCarCollisions(): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const a = this.cars[i];
+      if (a.destroyedTimer > 0 || a.finished) continue;
+      const specA = getCarPhysicsSpec(a.carConfig.modelId);
+      for (let j = i + 1; j < this.cars.length; j++) {
+        const b = this.cars[j];
+        if (b.destroyedTimer > 0 || b.finished) continue;
+        const col = resolveCarBodyPair(a, b);
+        if (col.collided && col.impactMag > 2.4) {
+          this.pendingEvents.push({
+            type: 'car_collision',
+            playerId: a.playerId,
+            targetId: b.playerId,
+            pos: col.contactPos,
+          });
+
+          if (col.impactMag > 3.8) {
+            const specB = getCarPhysicsSpec(b.carConfig.modelId);
+            if (a.colDmgCooldown <= 0) {
+              const dmgA = Math.round(
+                Math.min(16, Math.max(4, (col.impactMag - 3.0) * 0.72 * (specB.collisionMassFactor / specA.collisionMassFactor))),
+              );
+              a.colDmgCooldown = 0.55;
+              this.applyCrashDamage(a, dmgA, `Collisione! -${dmgA} Energia`);
+            }
+            if (b.colDmgCooldown <= 0) {
+              const dmgB = Math.round(
+                Math.min(16, Math.max(4, (col.impactMag - 3.0) * 0.72 * (specA.collisionMassFactor / specB.collisionMassFactor))),
+              );
+              b.colDmgCooldown = 0.55;
+              this.applyCrashDamage(b, dmgB, `Collisione! -${dmgB} Energia`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private activatePowerup(car: InternalCar, kind: CarPowerupKind): void {
+    if (this.disabledPowerupSet.has(kind)) return;
+    const fwdX = Math.sin(car.yaw);
+    const fwdZ = Math.cos(car.yaw);
+
+    if (kind === 'turbo') {
+      const spec = getCarPhysicsSpec(car.carConfig.modelId);
+      car.turboTimer = 3.2;
+      car.speed = Math.max(car.speed, spec.topSpeedMs + 9.0);
+      car.vx = fwdX * car.speed;
+      car.vz = fwdZ * car.speed;
+      this.setCarNotice(car, 'TURBO ATTIVO!', 1.8);
+      this.pendingEvents.push({ type: 'car_turbo', playerId: car.playerId, pos: { ...car.pos } });
+      return;
+    }
+
+    if (kind === 'wrench') {
+      car.hp = Math.min(car.maxHp, car.hp + 40);
+      car.slowTimer = 0;
+      car.repairTimer = 1.5;
+      this.setCarNotice(car, '+40 Energia Riparata!', 1.8);
+      this.pendingEvents.push({ type: 'car_repair', playerId: car.playerId, pos: { ...car.pos } });
+      return;
+    }
+
+    if (kind === 'shield') {
+      car.shieldTimer = 6.0;
+      this.setCarNotice(car, 'Scudo Protettivo Attivo!', 2.0);
+      this.pendingEvents.push({ type: 'car_shield', playerId: car.playerId, pos: { ...car.pos } });
+      return;
+    }
+
+    if (kind === 'shockwave') {
+      this.shockwaves.push({
+        id: `sw_${this.seq++}`,
+        ownerId: car.playerId,
+        pos: { x: car.pos.x, y: car.pos.y + 0.5, z: car.pos.z },
+        radius: 1.5,
+        maxRadius: 16.0,
+        life: 0.48,
+        maxLife: 0.48,
+        hitPlayers: new Set([car.playerId]),
+      });
+      this.setCarNotice(car, 'Onda Elettrica!', 1.6);
+      this.pendingEvents.push({ type: 'car_shockwave', playerId: car.playerId, pos: { ...car.pos } });
+      return;
+    }
+
+    if (kind === 'bomb') {
+      const rawBx = car.pos.x - fwdX * 3.0;
+      const rawBz = car.pos.z - fwdZ * 3.0;
+      const bProj = projectToCircuit(rawBx, rawBz, car.onShortcut, car.sampleHint);
+      const maxLat = Math.max(1.2, bProj.halfWidth - 1.2);
+      const clampedLat = Math.max(-maxLat, Math.min(maxLat, bProj.signedLateral));
+      const bx = bProj.sample.pos.x + bProj.sample.right.x * clampedLat;
+      const bz = bProj.sample.pos.z + bProj.sample.right.z * clampedLat;
+      const bombPos = { x: bx, y: bProj.groundY + 0.55, z: bz };
+      this.bombs.push({
+        id: `bm_${this.seq++}`,
+        ownerId: car.playerId,
+        pos: bombPos,
+        armTimer: 0.75,
+      });
+      this.setCarNotice(car, 'Bomba piazzata dietro di te!', 1.8);
+      this.pendingEvents.push({ type: 'car_bomb_drop', playerId: car.playerId, pos: bombPos });
+      return;
+    }
+
+    if (kind === 'homing_missile') {
+      const activeRivals = this.cars.filter(
+        (r) => r.playerId !== car.playerId && r.destroyedTimer <= 0 && !r.finished,
+      );
+      const aheadRivals = activeRivals
+        .filter((r) => this.getLagCompensatedCarPose(r, car.playerId).progress > car.progress)
+        .sort((a, b) => a.progress - b.progress);
+      const nearestRivals = [...activeRivals].sort((a, b) => {
+        const pa = this.getLagCompensatedCarPose(a, car.playerId).pos;
+        const pb = this.getLagCompensatedCarPose(b, car.playerId).pos;
+        const da = Math.hypot(pa.x - car.pos.x, pa.z - car.pos.z);
+        const db = Math.hypot(pb.x - car.pos.x, pb.z - car.pos.z);
+        return da - db;
+      });
+      const ahead = aheadRivals[0] || nearestRivals[0] || null;
+
+      // Spawn inside road boundaries aligned smoothly toward track forward so launch never wall-crashes
+      const rawX = car.pos.x + fwdX * 2.4;
+      const rawZ = car.pos.z + fwdZ * 2.4;
+      const mProj = projectToCircuit(rawX, rawZ, car.onShortcut, car.sampleHint);
+      const maxLat = Math.max(1.2, mProj.halfWidth - 1.15);
+      const clampedLat = Math.max(-maxLat, Math.min(maxLat, mProj.signedLateral));
+      const spawnX = mProj.sample.pos.x + mProj.sample.right.x * clampedLat;
+      const spawnZ = mProj.sample.pos.z + mProj.sample.right.z * clampedLat;
+      const trackYaw = Math.atan2(mProj.sample.dir.x, mProj.sample.dir.z);
+      const yawDiff = wrapAngle(trackYaw - car.yaw);
+      const safeLaunchYaw = Math.abs(yawDiff) > 0.75
+        ? wrapAngle(car.yaw + yawDiff * 0.65)
+        : car.yaw;
+
+      this.projectiles.push({
+        id: `hm_${this.seq++}`,
+        kind: 'homing_missile',
+        ownerId: car.playerId,
+        targetId: ahead ? ahead.playerId : null,
+        pos: { x: spawnX, y: mProj.groundY + 0.72, z: spawnZ },
+        yaw: safeLaunchYaw,
+        speed: Math.max(66, car.speed + 24),
+        life: 8.5,
+        hitCooldown: 0.22,
+        onShortcut: mProj.onShortcut,
+        sampleHint: mProj.sample.idx,
+      });
+      this.setCarNotice(
+        car,
+        ahead ? `Missile su ${ahead.username}!` : 'Missile lanciato!',
+        2.0,
+      );
+      this.pendingEvents.push({ type: 'car_missile', playerId: car.playerId, pos: { ...car.pos } });
+      return;
+    }
+
+    if (kind === 'lightning') {
+      const ranked = [...this.cars]
+        .filter((r) => r.playerId !== car.playerId && !r.finished && r.destroyedTimer <= 0)
+        .sort((a, b) => a.rank - b.rank);
+      const leader = ranked[0] || car;
+      const leaderProj = projectToCircuit(
+        leader.pos.x,
+        leader.pos.z,
+        leader.onShortcut,
+        leader.sampleHint,
+      );
+
+      // Spawn lightning strikes many meters ahead of the 1st-place driver along their track route
+      for (let k = 0; k < 4; k++) {
+        const stepAhead = (7 + k * 3) * aiLookScale(); // ~65m to ~145m ahead of the leader
+        let targetSample = CIRCUIT_SAMPLES[0];
+        if (leaderProj.onShortcut) {
+          const altIdx = leaderProj.sample.idx + stepAhead;
+          if (altIdx < CIRCUIT_ALT_SAMPLES.length) {
+            targetSample = CIRCUIT_ALT_SAMPLES[altIdx];
+          } else {
+            const overflow = altIdx - CIRCUIT_ALT_SAMPLES.length;
+            const mergeMainIdx = Math.min(
+              CIRCUIT_SAMPLES.length - 1,
+              CIRCUIT_ALT_MERGE_MAIN_IDX + overflow,
+            );
+            targetSample = CIRCUIT_SAMPLES[mergeMainIdx];
+          }
+        } else {
+          targetSample =
+            CIRCUIT_SAMPLES[(leaderProj.sample.idx + stepAhead) % CIRCUIT_SAMPLES.length];
+        }
+
+        const latOff = (k % 2 === 0 ? -1 : 1) * 2.2;
+        const px = targetSample.pos.x + targetSample.right.x * latOff;
+        const pz = targetSample.pos.z + targetSample.right.z * latOff;
+        this.lightningStrikes.push({
+          id: `lt_${this.seq++}`,
+          ownerId: car.playerId,
+          pos: { x: px, y: targetSample.pos.y + 0.1, z: pz },
+          radius: 4.8,
+          warnTimer: 1.05 + k * 0.14,
+          activeTimer: 0.65,
+          triggered: false,
+          hitPlayers: new Set(),
+        });
+      }
+      this.setCarNotice(car, `Tempesta di Fulmini avanti a ${leader.username}!`, 2.2);
+      this.pendingEvents.push({
+        type: 'car_lightning_warn',
+        playerId: car.playerId,
+        targetId: leader.playerId,
+        pos: { ...leader.pos },
+      });
+    }
+  }
+
+  private applyCrashDamage(
+    target: InternalCar,
+    damage: number,
+    hitNotice: string,
+  ): void {
+    if (target.destroyedTimer > 0 || target.invulnTimer > 0) return;
+
+    if (target.shieldTimer > 0) {
+      target.shieldTimer = 0;
+      this.setCarNotice(target, 'Urto assorbito dallo Scudo!', 1.5);
+      this.pendingEvents.push({
+        type: 'car_shield_block',
+        playerId: target.playerId,
+        pos: { ...target.pos },
+      });
+      return;
+    }
+
+    target.hp = Math.max(0, target.hp - damage);
+    target.hitTimer = 0.45;
+    target.vx *= 0.86;
+    target.vz *= 0.86;
+    target.speed *= 0.86;
+    this.setCarNotice(target, hitNotice, 1.4);
+    this.pendingEvents.push({ type: 'car_hit', playerId: target.playerId, pos: { ...target.pos } });
+
+    if (target.hp <= 0) {
+      this.triggerCarDestruction(target);
+    }
+  }
+
+  private applyDamage(
+    target: InternalCar,
+    damage: number,
+    hitNotice: string,
+    canBeShielded = true,
+  ): void {
+    if (target.destroyedTimer > 0 || target.invulnTimer > 0) return;
+
+    if (canBeShielded && target.shieldTimer > 0) {
+      target.shieldTimer = 0;
+      this.setCarNotice(target, 'Attacco assorbito dallo Scudo!', 2.0);
+      this.pendingEvents.push({
+        type: 'car_shield_block',
+        playerId: target.playerId,
+        pos: { ...target.pos },
+      });
+      return;
+    }
+
+    target.hp = Math.max(0, target.hp - damage);
+    target.hitTimer = 0.65;
+    target.slowTimer = Math.max(target.slowTimer, 1.35);
+    target.vx *= 0.62;
+    target.vz *= 0.62;
+    target.speed *= 0.62;
+    this.setCarNotice(target, hitNotice, 1.8);
+    this.pendingEvents.push({ type: 'car_hit', playerId: target.playerId, pos: { ...target.pos } });
+
+    if (target.hp <= 0) {
+      this.triggerCarDestruction(target);
+    }
+  }
+
+  private triggerCarDestruction(target: InternalCar): void {
+    target.destroyedTimer = 3.0;
+    target.heldItem = null;
+    target.heldItem2 = null;
+    target.turboTimer = 0;
+    // Retain partial momentum so the wreck skids naturally to a halt instead of freezing
+    target.vx *= 0.48;
+    target.vz *= 0.48;
+    target.speed *= 0.48;
+    this.setCarNotice(target, 'Auto distrutta! Ripristino...', 3.0);
+    this.pendingEvents.push({ type: 'car_explode', playerId: target.playerId, pos: { ...target.pos } });
+  }
+
+  private stepProjectiles(dt: number): void {
+    const survivors: SimProjectile[] = [];
+    for (const p of this.projectiles) {
+      p.life -= dt;
+      p.hitCooldown = Math.max(0, p.hitCooldown - dt);
+      if (p.life <= 0) continue;
+
+      const curProj = projectToCircuit(p.pos.x, p.pos.z, p.onShortcut, p.sampleHint);
+      p.onShortcut = curProj.onShortcut;
+      p.sampleHint = curProj.sample.idx;
+
+      // Track-guided homing toward the target (follows track curves until within final interception range)
+      const tgt = p.targetId
+        ? this.cars.find((c) => c.playerId === p.targetId && c.destroyedTimer <= 0)
+        : undefined;
+
+      if (tgt) {
+        const distToTgt = Math.hypot(tgt.pos.x - p.pos.x, tgt.pos.z - p.pos.z);
+        let aimX = tgt.pos.x;
+        let aimZ = tgt.pos.z;
+
+        if (distToTgt > 26) {
+          const tgtProj = projectToCircuit(tgt.pos.x, tgt.pos.z, tgt.onShortcut, tgt.sampleHint);
+          const useAltBranch = curProj.onShortcut || (tgt.onShortcut && curProj.sample.idx >= CIRCUIT_ALT_SPLIT_MAIN_IDX - 4 * aiLookScale());
+          let aheadSample = CIRCUIT_SAMPLES[(curProj.sample.idx + 7 * aiLookScale()) % CIRCUIT_SAMPLES.length];
+
+          if (useAltBranch) {
+            const altIdx = curProj.onShortcut
+              ? Math.min(CIRCUIT_ALT_SAMPLES.length - 1, curProj.sample.idx + 7 * aiLookScale())
+              : 6 * aiLookScale();
+            aheadSample = CIRCUIT_ALT_SAMPLES[altIdx];
+          }
+          const desiredLat = Math.max(
+            -aheadSample.halfWidth * 0.72,
+            Math.min(aheadSample.halfWidth * 0.72, tgtProj.signedLateral),
+          );
+          aimX = aheadSample.pos.x + aheadSample.right.x * desiredLat;
+          aimZ = aheadSample.pos.z + aheadSample.right.z * desiredLat;
+        }
+
+        const desiredYaw = Math.atan2(aimX - p.pos.x, aimZ - p.pos.z);
+        const diff = wrapAngle(desiredYaw - p.yaw);
+        const maxTurn = 6.4 * dt;
+        p.yaw = wrapAngle(p.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
+      } else {
+        // No active target: follow track spline forward cleanly
+        const aheadSample = p.onShortcut
+          ? CIRCUIT_ALT_SAMPLES[Math.min(CIRCUIT_ALT_SAMPLES.length - 1, curProj.sample.idx + 6 * aiLookScale())]
+          : CIRCUIT_SAMPLES[(curProj.sample.idx + 6 * aiLookScale()) % CIRCUIT_SAMPLES.length];
+        const desiredYaw = Math.atan2(aheadSample.pos.x - p.pos.x, aheadSample.pos.z - p.pos.z);
+        const diff = wrapAngle(desiredYaw - p.yaw);
+        const maxTurn = 5.0 * dt;
+        p.yaw = wrapAngle(p.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
+      }
+
+      p.pos.x += Math.sin(p.yaw) * p.speed * dt;
+      p.pos.z += Math.cos(p.yaw) * p.speed * dt;
+
+      const proj = projectToCircuit(p.pos.x, p.pos.z, p.onShortcut, p.sampleHint);
+      p.onShortcut = proj.onShortcut;
+      p.sampleHint = proj.sample.idx;
+      p.pos.y = proj.groundY + 0.72;
+
+      // Gently guide away from guardrails instead of exploding mid-corner
+      const maxMissileLat = Math.max(1.2, proj.halfWidth - 0.85);
+      if (proj.absLateral > maxMissileLat) {
+        const sign = proj.signedLateral >= 0 ? 1 : -1;
+        p.pos.x = proj.sample.pos.x + proj.sample.right.x * sign * maxMissileLat;
+        p.pos.z = proj.sample.pos.z + proj.sample.right.z * sign * maxMissileLat;
+        const trackYaw = Math.atan2(proj.sample.dir.x, proj.sample.dir.z);
+        const corr = wrapAngle(trackYaw - p.yaw);
+        p.yaw = wrapAngle(p.yaw + corr * 0.55);
+      }
+
+      let hitCar: InternalCar | null = null;
+      if (p.hitCooldown <= 0) {
+        for (const c of this.cars) {
+          if (c.playerId === p.ownerId || c.destroyedTimer > 0 || c.finished) continue;
+          const dx = c.pos.x - p.pos.x;
+          const dz = c.pos.z - p.pos.z;
+          if (dx * dx + dz * dz <= 2.75 * 2.75 && Math.abs(c.pos.y - p.pos.y) < 2.4) {
+            hitCar = c;
+            break;
+          }
+        }
+      }
+
+      if (hitCar) {
+        this.applyDamage(hitCar, 35, 'Colpito dal Missile!', true);
+        continue;
+      }
+
+      survivors.push(p);
+    }
+    this.projectiles = survivors;
+  }
+
+  private stepBombs(dt: number): void {
+    const remaining: SimBomb[] = [];
+    for (const b of this.bombs) {
+      b.armTimer = Math.max(0, b.armTimer - dt);
+      let detonatedBy: InternalCar | null = null;
+      for (const c of this.cars) {
+        if (c.destroyedTimer > 0 || c.finished) continue;
+        // Owner won't trigger their own bomb while dropping/pulling away
+        if (c.playerId === b.ownerId && b.armTimer > 0) continue;
+        const dx = c.pos.x - b.pos.x;
+        const dz = c.pos.z - b.pos.z;
+        if (dx * dx + dz * dz <= 2.45 * 2.45 && Math.abs(c.pos.y - b.pos.y) < 2.3) {
+          detonatedBy = c;
+          break;
+        }
+      }
+
+      if (detonatedBy) {
+        detonatedBy.slowTimer = Math.max(detonatedBy.slowTimer, 2.2);
+        detonatedBy.suspVel -= 3.2;
+        this.applyDamage(detonatedBy, 38, 'Esploso su una Bomba!', true);
+        this.pendingEvents.push({
+          type: 'car_bomb_explode',
+          playerId: detonatedBy.playerId,
+          pos: { ...b.pos },
+        });
+        continue;
+      }
+      remaining.push(b);
+    }
+    this.bombs = remaining;
+  }
+
+  private stepShockwaves(dt: number): void {
+    const active: SimShockwave[] = [];
+    for (const sw of this.shockwaves) {
+      sw.life -= dt;
+      if (sw.life <= 0) continue;
+      const frac = 1 - sw.life / sw.maxLife;
+      sw.radius = 1.5 + (sw.maxRadius - 1.5) * frac;
+
+      for (const c of this.cars) {
+        if (sw.hitPlayers.has(c.playerId) || c.destroyedTimer > 0 || c.finished) continue;
+        const lcPos = this.getLagCompensatedCarPose(c, sw.ownerId).pos;
+        const dx = lcPos.x - sw.pos.x;
+        const dz = lcPos.z - sw.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= sw.radius * sw.radius && Math.abs(lcPos.y - sw.pos.y) < 3.0) {
+          sw.hitPlayers.add(c.playerId);
+          const d = Math.max(0.2, Math.sqrt(d2));
+          c.pos.x += (dx / d) * 1.4;
+          c.pos.z += (dz / d) * 1.4;
+          c.slowTimer = Math.max(c.slowTimer, 2.0);
+          this.applyDamage(c, 18, 'Sbalzato dall’Onda Elettrica!', true);
+        }
+      }
+      active.push(sw);
+    }
+    this.shockwaves = active;
+  }
+
+  private stepLightningStrikes(dt: number): void {
+    const active: SimLightning[] = [];
+    for (const lt of this.lightningStrikes) {
+      if (!lt.triggered) {
+        lt.warnTimer -= dt;
+        if (lt.warnTimer <= 0) {
+          lt.triggered = true;
+          this.pendingEvents.push({ type: 'car_lightning_hit', pos: { ...lt.pos } });
+        }
+        active.push(lt);
+        continue;
+      }
+
+      lt.activeTimer -= dt;
+      if (lt.activeTimer <= 0) continue;
+
+      for (const c of this.cars) {
+        if (lt.hitPlayers.has(c.playerId) || c.destroyedTimer > 0 || c.finished) continue;
+        const dx = c.pos.x - lt.pos.x;
+        const dz = c.pos.z - lt.pos.z;
+        if (dx * dx + dz * dz <= lt.radius * lt.radius) {
+          lt.hitPlayers.add(c.playerId);
+          c.slowTimer = Math.max(c.slowTimer, 2.4);
+          this.applyDamage(c, 28, 'Colpito dal Fulmine!', true);
+        }
+      }
+      active.push(lt);
+    }
+    this.lightningStrikes = active;
+  }
+
+  private updateStandings(): void {
+    const sorted = [...this.cars].sort((a, b) => {
+      if (a.finished && b.finished) {
+        return (a.finishTimeMs || 0) - (b.finishTimeMs || 0);
+      }
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.progress - a.progress;
+    });
+    sorted.forEach((c, idx) => {
+      c.rank = idx + 1;
+    });
+  }
+
+  public getStandings(includeCosmetics = true): CarStandingEntry[] {
+    setCircuitTrack(this.trackId);
+    return [...this.cars]
+      .sort((a, b) => a.rank - b.rank)
+      .map((c) => ({
+        playerId: c.playerId,
+        username: c.username,
+        rank: c.rank,
+        lap: Math.min(this.totalLaps, Math.max(1, c.virtualLap)),
+        finished: c.finished,
+        finishTimeMs: c.finishTimeMs,
+        carHp: Math.round(c.hp),
+        destroyed: c.destroyedTimer > 0,
+        carModelId: c.carConfig.modelId,
+        bodyColor: c.carConfig.bodyColor,
+        ...(includeCosmetics ? { carConfig: c.carConfig, skin: c.skin } : {}),
+      }));
+  }
+
+  public getPlayerNotice(playerId: string): string | undefined {
+    const c = this.cars.find((car) => car.playerId === playerId);
+    return c?.notice || undefined;
+  }
+
+  public stepBotDrivers(botIds: string[], difficulty: BotDifficulty = 'medium'): void {
+    setCircuitTrack(this.trackId);
+    if (this.status !== 'playing' || botIds.length === 0) return;
+    const lookAheadBase = (difficulty === 'hard' ? 6 : difficulty === 'easy' ? 4 : 5) * aiLookScale();
+    const steerGain = difficulty === 'hard' ? 2.35 : difficulty === 'easy' ? 1.65 : 2.0;
+    const topThrottle = difficulty === 'hard' ? -1.0 : difficulty === 'easy' ? -0.82 : -0.94;
+    const cornerThrottle = difficulty === 'hard' ? -0.84 : difficulty === 'easy' ? -0.58 : -0.74;
+    const laneSpread = difficulty === 'hard' ? 1.8 : difficulty === 'easy' ? 2.6 : 2.2;
+
+    for (let i = 0; i < botIds.length; i++) {
+      const id = botIds[i];
+      const c = this.cars.find((pl) => pl.playerId === id);
+      if (!c || c.finished || c.destroyedTimer > 0) continue;
+
+      const proj = projectToCircuit(c.pos.x, c.pos.z, c.onShortcut, c.sampleHint);
+      const carLap = Math.min(this.totalLaps, Math.max(1, c.virtualLap));
+      const wantsAltBranch = (i + carLap) % 2 === 1;
+      let targetSample =
+        CIRCUIT_SAMPLES[(proj.sample.idx + lookAheadBase + (i % 2)) % CIRCUIT_SAMPLES.length];
+
+      if (proj.onShortcut) {
+        const altTargetIdx = Math.min(
+          CIRCUIT_ALT_SAMPLES.length - 1,
+          proj.sample.idx + lookAheadBase + (i % 2),
+        );
+        targetSample = CIRCUIT_ALT_SAMPLES[altTargetIdx];
+      } else if (
+        wantsAltBranch &&
+        proj.sample.idx >= CIRCUIT_ALT_SPLIT_MAIN_IDX - 6 * aiLookScale() &&
+        proj.sample.idx <= CIRCUIT_ALT_SPLIT_MAIN_IDX + 4 * aiLookScale()
+      ) {
+        const altEntryIdx = Math.min(
+          CIRCUIT_ALT_SAMPLES.length - 1,
+          Math.max(4 * aiLookScale(), proj.sample.idx - CIRCUIT_ALT_SPLIT_MAIN_IDX + 6 * aiLookScale()),
+        );
+        targetSample = CIRCUIT_ALT_SAMPLES[altEntryIdx];
+      }
+
+      const laneOffset = ((i % 3) - 1) * laneSpread;
+      const tx = targetSample.pos.x + targetSample.right.x * laneOffset;
+      const tz = targetSample.pos.z + targetSample.right.z * laneOffset;
+
+      const desiredYaw = Math.atan2(tx - c.pos.x, tz - c.pos.z);
+      const diff = wrapAngle(desiredYaw - c.yaw);
+      const steer = Math.max(-1, Math.min(1, -diff * steerGain));
+      const speedLimitFactor =
+        Math.abs(diff) > 0.58 ? cornerThrottle : Math.max(-1, topThrottle - (i % 2) * 0.02);
+
+      const pView = { carHp: c.hp } as PlayerSimState;
+      const useItem = shouldBotUseItem(c.heldItem, pView, difficulty);
+      const useItem2 = !useItem && shouldBotUseItem(c.heldItem2, pView, difficulty);
+
+      c.input = {
+        moveX: steer,
+        moveZ: speedLimitFactor,
+        cameraYaw: 0,
+        jump: false,
+        roll: false,
+        grab: false,
+        drift: false,
+        useItem,
+        useItem2,
+      };
+    }
+  }
+
+  public getSnapshot(
+    viewerPlayerId?: string,
+    includeCosmetics = true,
+    compactTick = false,
+    forceIncludeBoxes?: boolean,
+  ): MatchSnapshot {
+    setCircuitTrack(this.trackId);
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const lastProcessedSeq: Record<string, number> = {};
+    const inputQueueDepth: Record<string, number> = {};
+    const players: PlayerSimState[] = this.cars.map((c) => {
+      lastProcessedSeq[c.playerId] = c.lastInputSeq;
+      if (!c.isBot) {
+        let futureCount = 0;
+        for (const stepKey of c.inputByStep.keys()) {
+          if (stepKey > this.simStep) futureCount++;
+        }
+        inputQueueDepth[c.playerId] = futureCount;
+      }
+      return {
+        playerId: c.playerId,
+        username: c.username,
+        teamId: c.slotIndex,
+        slotIndex: c.slotIndex,
+        skin: c.skin,
+        pos: { x: r3(c.pos.x), y: r3(c.pos.y), z: r3(c.pos.z) },
+        vel: {
+          x: r3(c.vx),
+          y: r3(c.velY),
+          z: r3(c.vz),
+        },
+        yaw: r3(c.yaw),
+        grounded: c.grounded,
+        onIce: false,
+        onMud: c.onMud,
+        isKO: c.destroyedTimer > 0,
+        koTimer: c.destroyedTimer,
+        animState: 'idle',
+        rollCooldown: 0,
+        grabbing: false,
+        checkpointIndex: Math.min(this.totalLaps, Math.max(1, c.virtualLap)),
+        finished: c.finished,
+        finishTimeMs: c.finishTimeMs,
+        connected: c.connected,
+        coyoteTimer: 0,
+        jumpBuffer: 0,
+        stumbleTimer: c.hitTimer,
+        carConfig: includeCosmetics ? c.carConfig : undefined,
+        carHp: Math.round(c.hp),
+        carMaxHp: c.maxHp,
+        carSpeed: r3(c.speed),
+        carGear: c.gear,
+        carSteer: r3(c.steerAngle),
+        carDrifting: c.drifting,
+        carTurboTimer: r3(c.turboTimer),
+        carShieldTimer: r2(c.shieldTimer),
+        carSlowTimer: r3(c.slowTimer),
+        carHitTimer: r2(c.hitTimer),
+        carRepairTimer: r2(c.repairTimer),
+        carDestroyedTimer: r2(c.destroyedTimer),
+        carInvulnTimer: r2(c.invulnTimer),
+        carHeldItem: c.heldItem,
+        carHeldItem2: c.heldItem2,
+        carLap: Math.min(this.totalLaps, Math.max(1, c.virtualLap)),
+        carRank: c.rank,
+        carProgress: r3(c.progress),
+        carFinished: c.finished,
+        carFinishTimeMs: c.finishTimeMs,
+        carFinishOrder: c.finishOrder || undefined,
+        isBot: c.isBot || undefined,
+        carPitch: r3(c.pitch),
+        carRoll: r3(c.roll),
+        carSuspOffset: r3(c.suspPos),
+        carSlipRatio: r2(c.slipRatio),
+        carYawVel: r3(c.yawVel),
+        carGearShiftTimer: r3(c.gearShiftTimer),
+        carSuspVel: r3(c.suspVel),
+        carOnShortcut: c.onShortcut,
+        carSampleHint: c.sampleHint,
+        lastInputSeq: c.lastInputSeq,
+      };
+    });
+
+    const viewer = viewerPlayerId
+      ? this.cars.find((c) => c.playerId === viewerPlayerId)
+      : this.cars[0];
+
+    const boxesChanged = forceIncludeBoxes === undefined ? this.updateBoxesDirty() : false;
+    const includeBoxes = forceIncludeBoxes ?? (!compactTick || boxesChanged || this.tick % 15 === 0);
+    const includeStandings = !compactTick || this.status === 'finished' || this.tick % 4 === 0;
+
+    const carChaos: CarChaosMatchState = {
+      totalLaps: this.totalLaps,
+      timeRemainingMs: Math.round(this.timeRemainingMs),
+      finishCountdownMs: this.finishCountdownMs !== null ? Math.round(this.finishCountdownMs) : null,
+      winnerPlayerId: this.winnerPlayerId,
+      introElapsedMs: Math.round(this.introElapsedMs),
+      introDurationMs: this.introDurationMs,
+      itemBoxes: includeBoxes
+        ? this.itemBoxes.map((b) => ({
+            id: b.id,
+            kind: b.kind,
+            pos: { ...b.pos },
+            active: b.active,
+            respawnTimer: Number(b.respawnTimer.toFixed(1)),
+          }))
+        : [],
+      projectiles: this.projectiles.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        ownerId: p.ownerId,
+        targetId: p.targetId,
+        pos: { x: r3(p.pos.x), y: r3(p.pos.y), z: r3(p.pos.z) },
+        yaw: r3(p.yaw),
+        speed: p.speed,
+        life: r2(p.life),
+      })),
+      bombs: this.bombs.map((b) => ({
+        id: b.id,
+        ownerId: b.ownerId,
+        pos: { x: r3(b.pos.x), y: r3(b.pos.y), z: r3(b.pos.z) },
+        armTimer: r2(b.armTimer),
+      })),
+      lightningStrikes: this.lightningStrikes.map((lt) => ({
+        id: lt.id,
+        ownerId: lt.ownerId,
+        pos: { x: r3(lt.pos.x), y: r3(lt.pos.y), z: r3(lt.pos.z) },
+        radius: lt.radius,
+        warnTimer: r2(lt.warnTimer),
+        activeTimer: r2(lt.activeTimer),
+        triggered: lt.triggered,
+      })),
+      shockwaves: this.shockwaves.map((sw) => ({
+        id: sw.id,
+        ownerId: sw.ownerId,
+        pos: { x: r3(sw.pos.x), y: r3(sw.pos.y), z: r3(sw.pos.z) },
+        radius: r2(sw.radius),
+        maxRadius: sw.maxRadius,
+        life: r2(sw.life),
+        maxLife: sw.maxLife,
+      })),
+      standings: includeStandings ? this.getStandings(this.status === 'finished') : [],
+      weather: this.weather,
+      timeOfDay: this.timeOfDay,
+      trackId: this.trackId,
+      personalNotice: viewer?.notice || undefined,
+      lastProcessedSeq,
+      simStep: this.simStep,
+      inputQueueDepth,
+    };
+
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const serverTimeMs =
+      this.fixedStep && this.status === 'playing'
+        ? Math.round(this.raceElapsedMs * 100) / 100
+        : Math.round(nowPerf - this.perfOriginMs);
+    return {
+      tick: this.tick,
+      elapsedMs: Math.round(this.raceElapsedMs),
+      serverTimeMs,
+      worldId: 'circuit',
+      mode: 'carchaos',
+      status: this.status,
+      countdownSec: Math.max(0, Math.ceil(this.countdownTimer)),
+      players,
+      teams: [],
+      dynamicObstacles: [],
+      events: this.pendingEvents,
+      winnerTeamId: null,
+      carChaos,
+    };
+  }
+}
+
+function shouldBotUseItem(
+  item: CarPowerupKind | null | undefined,
+  p: PlayerSimState,
+  difficulty: BotDifficulty,
+): boolean {
+  if (!item) return false;
+  const aggroMult = difficulty === 'hard' ? 1.8 : difficulty === 'easy' ? 0.55 : 1.0;
+  if (item === 'wrench') return (p.carHp ?? 100) < (difficulty === 'hard' ? 80 : 68);
+  if (item === 'shield') return (p.carHp ?? 100) < (difficulty === 'hard' ? 88 : 76);
+  if (item === 'bomb') return Math.random() < 0.045 * aggroMult;
+  if (item === 'turbo' || item === 'lightning') return Math.random() < 0.075 * aggroMult;
+  return Math.random() < 0.05 * aggroMult;
+}
+
+// Helper for Solo & Private Room AI CPU cars (supports branch selection, dual items & difficulty)
+export function driveCarChaosBots(
+  world: CarChaosWorld,
+  botIds: string[],
+  snap: MatchSnapshot,
+  difficulty: BotDifficulty = 'medium',
+): void {
+  setCircuitTrack(world.trackId);
+  if (snap.status !== 'playing' || botIds.length === 0) return;
+
+  const lookAheadBase = (difficulty === 'hard' ? 6 : difficulty === 'easy' ? 4 : 5) * aiLookScale();
+  const steerGain = difficulty === 'hard' ? 2.35 : difficulty === 'easy' ? 1.65 : 2.0;
+  const topThrottle = difficulty === 'hard' ? -1.0 : difficulty === 'easy' ? -0.82 : -0.94;
+  const cornerThrottle = difficulty === 'hard' ? -0.84 : difficulty === 'easy' ? -0.58 : -0.74;
+
+  for (let i = 0; i < botIds.length; i++) {
+    const id = botIds[i];
+    const p = snap.players.find((pl) => pl.playerId === id);
+    if (!p || p.finished || (p.carDestroyedTimer || 0) > 0) continue;
+
+    const proj = projectToCircuit(p.pos.x, p.pos.z, false);
+    const wantsAltBranch = (i + (p.carLap || 1)) % 2 === 1;
+    let targetSample =
+      CIRCUIT_SAMPLES[(proj.sample.idx + lookAheadBase + (i % 2)) % CIRCUIT_SAMPLES.length];
+
+    if (proj.onShortcut) {
+      const altTargetIdx = Math.min(
+        CIRCUIT_ALT_SAMPLES.length - 1,
+        proj.sample.idx + lookAheadBase + (i % 2),
+      );
+      targetSample = CIRCUIT_ALT_SAMPLES[altTargetIdx];
+    } else if (
+      wantsAltBranch &&
+      proj.sample.idx >= CIRCUIT_ALT_SPLIT_MAIN_IDX - 6 * aiLookScale() &&
+      proj.sample.idx <= CIRCUIT_ALT_SPLIT_MAIN_IDX + 4 * aiLookScale()
+    ) {
+      const altEntryIdx = Math.min(
+        CIRCUIT_ALT_SAMPLES.length - 1,
+        Math.max(4 * aiLookScale(), proj.sample.idx - CIRCUIT_ALT_SPLIT_MAIN_IDX + 6 * aiLookScale()),
+      );
+      targetSample = CIRCUIT_ALT_SAMPLES[altEntryIdx];
+    }
+
+    const laneSpread = difficulty === 'hard' ? 1.8 : difficulty === 'easy' ? 2.6 : 2.2;
+    const laneOffset = ((i % 3) - 1) * laneSpread;
+    const tx = targetSample.pos.x + targetSample.right.x * laneOffset;
+    const tz = targetSample.pos.z + targetSample.right.z * laneOffset;
+
+    const desiredYaw = Math.atan2(tx - p.pos.x, tz - p.pos.z);
+    const diff = wrapAngle(desiredYaw - p.yaw);
+    const steer = Math.max(-1, Math.min(1, -diff * steerGain));
+    const speedLimitFactor =
+      Math.abs(diff) > 0.58 ? cornerThrottle : Math.max(-1, topThrottle - (i % 2) * 0.02);
+
+    const useItem = shouldBotUseItem(p.carHeldItem, p, difficulty);
+    const useItem2 = !useItem && shouldBotUseItem(p.carHeldItem2, p, difficulty);
+
+    world.setInput(id, {
+      moveX: steer,
+      moveZ: speedLimitFactor,
+      cameraYaw: 0,
+      jump: false,
+      roll: false,
+      grab: false,
+      drift: false,
+      useItem,
+      useItem2,
+    });
+  }
+}
+
+export function getFinishSampleIdx(): number {
+  return CIRCUIT_FINISH_SAMPLE_IDX;
+}

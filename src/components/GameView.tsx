@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  FastForward,
   Flag,
   Flame,
   Flashlight,
@@ -27,9 +28,13 @@ import {
 } from 'lucide-react';
 import { GameEngine } from '../game/GameEngine.ts';
 import { soundEngine } from '../game/audio.ts';
+import { setTrackPreviewPaused } from '../game/trackPreviewCapture.ts';
 import { resolveWorldDef } from '../shared/levels.ts';
 import {
+  BotDifficulty,
   CAR_POWERUP_META,
+  CarChaosKnockoutIntervalSec,
+  CarChaosRaceFormat,
   CarConfig,
   CharacterSkin,
   ControlLayout,
@@ -48,10 +53,15 @@ import { HideSeekMinimap } from './HideSeekMinimap.tsx';
 import { InfectionMinimap } from './InfectionMinimap.tsx';
 import { MobileControls } from './MobileControls.tsx';
 import { PodiumCeremony3D } from './PodiumCeremony3D.tsx';
+import { RaceLoadingScreen } from './RaceLoadingScreen.tsx';
 
 interface GameViewProps {
   mode: GameMode;
   worldId: WorldId;
+  botCount?: number;
+  botDifficulty?: BotDifficulty;
+  raceFormat?: CarChaosRaceFormat;
+  knockoutIntervalSec?: CarChaosKnockoutIntervalSec;
   localPlayerId: string;
   username: string;
   skin: CharacterSkin;
@@ -64,6 +74,7 @@ interface GameViewProps {
   initialSnapshot?: MatchSnapshot | null;
   subscribeSnapshot?: (cb: (snap: MatchSnapshot) => void) => () => void;
   onMatchSceneReady?: () => void;
+  onSkipIntro?: () => void;
   isHost?: boolean;
   rewards?: { won: boolean; xpEarned: number; coinsEarned: number } | null;
   onQualityChange: (q: GraphicsQuality) => void;
@@ -103,6 +114,10 @@ function formatCountdownMs(ms: number): string {
 export const GameView: React.FC<GameViewProps> = ({
   mode,
   worldId,
+  botCount = 8,
+  botDifficulty = 'medium',
+  raceFormat = 'standard',
+  knockoutIntervalSec = 20,
   localPlayerId,
   username,
   skin,
@@ -115,6 +130,7 @@ export const GameView: React.FC<GameViewProps> = ({
   initialSnapshot,
   subscribeSnapshot,
   onMatchSceneReady,
+  onSkipIntro,
   isHost,
   rewards,
   onQualityChange,
@@ -133,12 +149,15 @@ export const GameView: React.FC<GameViewProps> = ({
   const carCamScaleRef = useRef(carCamScale);
   carCamScaleRef.current = carCamScale;
   const [sceneReady, setSceneReady] = useState(false);
+  const [loadingStageReady, setLoadingStageReady] = useState(false);
+  const [loadProgress, setLoadProgress] = useState(8);
   const [hudSnap, setHudSnap] = useState<MatchSnapshot | null>(initialSnapshot || null);
   const [activeId, setActiveId] = useState(localPlayerId);
   const [showSettings, setShowSettings] = useState(false);
   const [carCamOrbited, setCarCamOrbited] = useState(false);
   const [carFinishPhase, setCarFinishPhase] = useState<'none' | 'arrival' | 'spectate'>('none');
   const [spectatedCarName, setSpectatedCarName] = useState('');
+  const [localSkipVoted, setLocalSkipVoted] = useState(false);
   const [musicVol, setMusicVol] = useState(soundEngine.musicVolume);
   const [sfxVol, setSfxVol] = useState(soundEngine.sfxVolume);
   const [pingMs, setPingMs] = useState<number | null>(() =>
@@ -147,6 +166,7 @@ export const GameView: React.FC<GameViewProps> = ({
   const lastCamOrbitedRef = useRef(false);
   const lastFinishPhaseRef = useRef<'none' | 'arrival' | 'spectate'>('none');
   const lastSpecNameRef = useRef('');
+  const latestBufferedSnapRef = useRef<MatchSnapshot | null>(initialSnapshot || null);
 
   const isLocalMode =
     mode === 'training' ||
@@ -158,13 +178,54 @@ export const GameView: React.FC<GameViewProps> = ({
     (mode === 'carchaos' && !initialSnapshot);
   const isSoloTraining = mode === 'training';
 
+  // Pause background track preview snapshot generation while match/loading screen is mounted
   useEffect(() => {
+    setTrackPreviewPaused(true);
+    return () => {
+      setTrackPreviewPaused(false);
+    };
+  }, []);
+
+  // Reset loading stage state when starting a new match and guarantee fallback within 700ms
+  useEffect(() => {
+    setSceneReady(false);
+    setLoadProgress(8);
+    setLoadingStageReady(false);
+    setLocalSkipVoted(false);
+    const t = window.setTimeout(() => setLoadingStageReady(true), 700);
+    return () => window.clearTimeout(t);
+  }, [
+    worldId,
+    mode,
+    botCount,
+    botDifficulty,
+    raceFormat,
+    knockoutIntervalSec,
+    localPlayerId,
+    isLocalMode,
+  ]);
+
+  // Keep latest multiplayer snapshot fresh even during the brief loading-car stage init
+  useEffect(() => {
+    latestBufferedSnapRef.current = initialSnapshot || null;
+    if (isLocalMode || !subscribeSnapshot) return;
+    return subscribeSnapshot((snap) => {
+      latestBufferedSnapRef.current = snap;
+    });
+  }, [isLocalMode, subscribeSnapshot, initialSnapshot]);
+
+  useEffect(() => {
+    if (!loadingStageReady) return;
     const container = containerRef.current;
     if (!container) return;
     setSceneReady(false);
 
     const engine = new GameEngine(container, quality, {
+      onLoadProgress: (pct) => {
+        setLoadProgress(pct);
+      },
       onSceneReady: () => {
+        setLoadProgress(100);
         setSceneReady(true);
         if (!isLocalMode) {
           onMatchSceneReady?.();
@@ -216,7 +277,18 @@ export const GameView: React.FC<GameViewProps> = ({
 
     let unsubscribe: (() => void) | undefined;
     if (isLocalMode) {
-      engine.startLocalTraining(worldId, mode, localPlayerId, username, skin, carConfig);
+      engine.startLocalTraining(
+        worldId,
+        mode,
+        localPlayerId,
+        username,
+        skin,
+        carConfig,
+        botCount,
+        botDifficulty,
+        raceFormat,
+        knockoutIntervalSec,
+      );
     } else if (initialSnapshot && onSendInput) {
       if (subscribeSnapshot) {
         unsubscribe = subscribeSnapshot((snap) => {
@@ -229,7 +301,11 @@ export const GameView: React.FC<GameViewProps> = ({
       if (getNetworkRttMs) {
         engine.setNetworkRttMs(getNetworkRttMs());
       }
-      engine.startMultiplayerMatch(initialSnapshot, localPlayerId, onSendInput);
+      engine.startMultiplayerMatch(
+        latestBufferedSnapRef.current || initialSnapshot,
+        localPlayerId,
+        onSendInput,
+      );
     }
 
     return () => {
@@ -237,7 +313,20 @@ export const GameView: React.FC<GameViewProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [worldId, mode, localPlayerId, isLocalMode, subscribeSnapshot, onMatchSceneReady, getNetworkRttMs]);
+  }, [
+    loadingStageReady,
+    worldId,
+    mode,
+    botCount,
+    botDifficulty,
+    raceFormat,
+    knockoutIntervalSec,
+    localPlayerId,
+    isLocalMode,
+    subscribeSnapshot,
+    onMatchSceneReady,
+    getNetworkRttMs,
+  ]);
 
   useEffect(() => {
     engineRef.current?.applyQualitySettings(quality);
@@ -256,6 +345,7 @@ export const GameView: React.FC<GameViewProps> = ({
       const val = getNetworkRttMs();
       if (Number.isFinite(val) && val > 0) {
         setPingMs(Math.max(1, Math.round(val)));
+        engineRef.current?.setNetworkRttMs(val);
       }
     };
     update();
@@ -266,7 +356,18 @@ export const GameView: React.FC<GameViewProps> = ({
   const restartTraining = () => {
     if (!engineRef.current) return;
     setSceneReady(false);
-    engineRef.current.startLocalTraining(worldId, mode, localPlayerId, username, skin, carConfig);
+    engineRef.current.startLocalTraining(
+      worldId,
+      mode,
+      localPlayerId,
+      username,
+      skin,
+      carConfig,
+      botCount,
+      botDifficulty,
+      raceFormat,
+      knockoutIntervalSec,
+    );
   };
 
   const handleCycleSpectator = (dir: 1 | -1) => {
@@ -356,7 +457,12 @@ export const GameView: React.FC<GameViewProps> = ({
     const fwdX = Math.sin(localPlayer.yaw);
     const fwdZ = Math.cos(localPlayer.yaw);
     for (const proj of cc.projectiles) {
-      if (proj.kind !== 'homing_missile' || proj.ownerId === activeId) continue;
+      if (
+        (proj.kind !== 'homing_missile' && proj.kind !== 'leader_missile') ||
+        proj.ownerId === activeId
+      ) {
+        continue;
+      }
       const toMissileX = proj.pos.x - localPlayer.pos.x;
       const toMissileZ = proj.pos.z - localPlayer.pos.z;
       const dist = Math.hypot(toMissileX, toMissileZ);
@@ -390,7 +496,7 @@ export const GameView: React.FC<GameViewProps> = ({
       <div
         title={`Ping: ${pingMs} ms`}
         className={`rounded-lg border border-[#38BDF8]/40 bg-[#06133A]/75 px-1.5 py-0.5 font-mono-num text-[9.5px] sm:text-[10.5px] font-extrabold flex items-center gap-0.5 leading-none shrink-0 ${
-          pingMs <= 90 ? 'text-emerald-300' : pingMs <= 180 ? 'text-amber-300' : 'text-rose-400'
+          pingMs <= 120 ? 'text-emerald-300' : pingMs <= 240 ? 'text-amber-300' : 'text-rose-400'
         }`}
       >
         <Wifi className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
@@ -419,27 +525,38 @@ export const GameView: React.FC<GameViewProps> = ({
     ? getCarModelDef(activeIntroDriver.carConfig?.modelId)
     : null;
 
+  const introSkipVotes = cc?.introSkipVotes ?? [];
+  const fallbackHumanCount = hudSnap
+    ? Math.max(1, hudSnap.players.filter((p) => !p.isBot && p.connected).length)
+    : 1;
+  const introSkipRequired = Math.max(1, cc?.introSkipRequired ?? fallbackHumanCount);
+  const hasVotedSkipIntro = localSkipVoted || introSkipVotes.includes(localPlayerId);
+  const introSkipCount =
+    hasVotedSkipIntro && !introSkipVotes.includes(localPlayerId)
+      ? Math.min(introSkipRequired, introSkipVotes.length + 1)
+      : introSkipVotes.length;
+
+  useEffect(() => {
+    if (!isIntro && localSkipVoted) {
+      setLocalSkipVoted(false);
+    }
+  }, [isIntro, localSkipVoted]);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F172A] text-white">
       {/* Isolated WebGL mount container */}
       <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Pre-intro Shader/Mesh Warmup Curtain (prevents initial stutter & old control flash) */}
-      <div
-        className={`pointer-events-none absolute inset-0 z-[55] bg-gradient-to-b from-[#0C277A] via-[#081A52] to-[#050F33] flex flex-col items-center justify-center gap-3 transition-opacity duration-200 ${
-          sceneReady ? 'opacity-0' : 'opacity-100'
-        }`}
-      >
-        <div className="font-display text-4xl sm:text-5xl font-extrabold italic tracking-wider text-white text-stroke-md">
-          ZOOX <span className="text-amber-300">GP</span>
-        </div>
-        <div className="w-44 h-2 rounded-full bg-black/50 border border-sky-300/35 overflow-hidden">
-          <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-cyan-400 via-amber-300 to-yellow-400 animate-pulse" />
-        </div>
-        <p className="font-display text-xs font-extrabold uppercase tracking-widest text-sky-200">
-          Preparazione Pista e Piloti...
-        </p>
-      </div>
+      {/* Pre-intro Animated Equipped Car Loading Screen */}
+      <RaceLoadingScreen
+        visible={!sceneReady}
+        carConfig={carConfig}
+        skin={skin}
+        quality={quality}
+        externalProgress={loadProgress}
+        onStageReady={() => setLoadingStageReady(true)}
+        onCancel={onExitToMenu}
+      />
 
       {/* TOP HUD */}
       {isIntro && isCarChaos && cc ? (
@@ -458,13 +575,13 @@ export const GameView: React.FC<GameViewProps> = ({
             </span>
           </div>
 
-          {/* Bottom Cinema Letterbox Bar + Live Driver Lower-Third */}
+          {/* Bottom Cinema Letterbox Bar + Live Driver Lower-Third + Skip Intro (Solo vs Bot ONLY) */}
           <div className="relative w-full">
             <div className="px-3 sm:px-6 pb-2 sm:pb-3 flex items-end justify-between gap-3">
               {introElapsedSec < introTrackPhase ? (
                 <div className="rounded-xl bg-[#06133A]/90 border-2 border-amber-400/80 px-3.5 py-2 shadow-lg">
                   <p className="font-display text-[10px] sm:text-xs font-extrabold uppercase tracking-widest text-amber-300">
-                    Circuito Gran Premio
+                    {cc.trackId === 'ring' ? 'Zoox Ring' : 'Circuito Gran Premio'}
                   </p>
                   <p className="font-display text-sm sm:text-lg font-extrabold text-white text-stroke-sm">
                     Linea di Partenza
@@ -499,6 +616,39 @@ export const GameView: React.FC<GameViewProps> = ({
                   </p>
                 </div>
               )}
+
+              {(isLocalMode || Boolean(onSkipIntro)) && (
+                <button
+                  type="button"
+                  disabled={!isLocalMode && hasVotedSkipIntro}
+                  onClick={() => {
+                    if (isLocalMode) {
+                      engineRef.current?.skipCarChaosIntro();
+                    } else if (!hasVotedSkipIntro && onSkipIntro) {
+                      setLocalSkipVoted(true);
+                      onSkipIntro();
+                    }
+                  }}
+                  className={`pointer-events-auto game-btn px-3.5 sm:px-4 py-2 rounded-xl font-display text-xs sm:text-sm font-extrabold uppercase tracking-wide text-stroke-sm flex items-center gap-1.5 shrink-0 ${
+                    !isLocalMode && hasVotedSkipIntro
+                      ? 'game-btn-green cursor-default'
+                      : 'game-btn-yellow'
+                  }`}
+                >
+                  <FastForward className="w-4 h-4 stroke-[2.8]" />
+                  {isLocalMode || introSkipRequired <= 1 ? (
+                    <span>Salta Intro</span>
+                  ) : hasVotedSkipIntro ? (
+                    <span>
+                      In attesa ({introSkipCount}/{introSkipRequired})
+                    </span>
+                  ) : (
+                    <span>
+                      Salta Intro ({introSkipCount}/{introSkipRequired})
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
             <div className="w-full h-7 sm:h-11 bg-black/92 border-t border-white/10" />
           </div>
@@ -521,9 +671,25 @@ export const GameView: React.FC<GameViewProps> = ({
                 <Flag className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-amber-300 shrink-0" />
                 <span className="font-mono-num">
                   <span className="hidden md:inline">Giro </span>
-                  {carLap}/{cc.totalLaps}
+                  {cc.raceFormat === 'knockout' ? carLap : `${carLap}/${cc.totalLaps}`}
                 </span>
               </div>
+
+              {/* Knockout Countdown Pill */}
+              {cc.raceFormat === 'knockout' && (
+                <div
+                  className={`rounded-lg border px-1.5 sm:px-2 py-0.5 font-mono-num text-[10px] sm:text-xs font-extrabold flex items-center gap-1 ${
+                    (cc.knockoutTimerMs ?? 99999) <= 5000
+                      ? 'bg-rose-700/90 border-rose-300 text-white animate-pulse'
+                      : 'bg-[#06133A]/85 border-rose-400/65 text-rose-200'
+                  }`}
+                >
+                  <Skull className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-rose-300 shrink-0" />
+                  <span>
+                    KO {Math.max(0, Math.ceil((cc.knockoutTimerMs ?? 0) / 1000))}s
+                  </span>
+                </div>
+              )}
 
               {/* Elapsed Race Time */}
               <div className="rounded-full border border-[#38BDF8]/40 bg-[#06133A]/75 px-1.5 sm:px-2 py-0.5 font-mono-num text-[10px] sm:text-xs font-extrabold text-amber-300">
@@ -561,8 +727,9 @@ export const GameView: React.FC<GameViewProps> = ({
               {((localPlayer?.carTurboTimer ?? 0) > 0 ||
                 (localPlayer?.carShieldTimer ?? 0) > 0 ||
                 (localPlayer?.carSlowTimer ?? 0) > 0 ||
+                (localPlayer?.carOilSpinTimer ?? 0) > 0 ||
                 (localPlayer?.carRepairTimer ?? 0) > 0) && (
-                <div className="flex items-center gap-1 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
                   {(localPlayer?.carTurboTimer ?? 0) > 0 && (
                     <span className="px-1 py-0.2 rounded bg-sky-500/85 text-white text-[8px] font-extrabold flex items-center gap-0.5">
                       <Flame className="w-2 h-2" />
@@ -578,6 +745,11 @@ export const GameView: React.FC<GameViewProps> = ({
                   {(localPlayer?.carSlowTimer ?? 0) > 0 && (
                     <span className="px-1 py-0.2 rounded bg-purple-600/85 text-white text-[8px] font-extrabold">
                       LENTO
+                    </span>
+                  )}
+                  {(localPlayer?.carOilSpinTimer ?? 0) > 0 && (
+                    <span className="px-1 py-0.2 rounded bg-cyan-800/95 text-cyan-100 text-[8px] font-extrabold">
+                      SLIP!
                     </span>
                   )}
                   {(localPlayer?.carRepairTimer ?? 0) > 0 && (
@@ -681,8 +853,12 @@ export const GameView: React.FC<GameViewProps> = ({
                         />
                         <span className="truncate">{st.username}</span>
                       </div>
-                      <span className="font-mono-num text-[7.5px] md:text-[8.5px] text-sky-200 shrink-0">
-                        {st.finished ? 'FIN' : `G${st.lap}`}
+                      <span
+                        className={`font-mono-num text-[7.5px] md:text-[8.5px] shrink-0 ${
+                          st.eliminated ? 'text-rose-400' : 'text-sky-200'
+                        }`}
+                      >
+                        {st.eliminated ? 'KO' : st.finished ? 'FIN' : `G${st.lap}`}
                       </span>
                     </div>
                   );
@@ -927,25 +1103,54 @@ export const GameView: React.FC<GameViewProps> = ({
             </div>
           )}
 
-          {cc.personalNotice && !localPlayer?.finished && (
-            <div className="px-3.5 py-1.5 rounded-xl bg-[#07153D]/90 border-2 border-sky-400 font-display text-[11px] sm:text-xs font-extrabold text-sky-200 text-center shadow-lg">
+          {cc.raceFormat === 'knockout' &&
+            !localPlayer?.finished &&
+            !localPlayer?.carEliminated &&
+            (() => {
+              const aliveCount = cc.standings.filter((s) => !s.eliminated).length;
+              const koLeftSec = Math.max(0, Math.ceil((cc.knockoutTimerMs ?? 0) / 1000));
+              if (aliveCount <= 1 || carRank < aliveCount || koLeftSec > 8) return null;
+              return (
+                <div className="px-4 py-1.5 rounded-2xl bg-rose-900/95 border-2 border-rose-300 shadow-lg text-center animate-pulse">
+                  <p className="font-display text-xs sm:text-sm font-extrabold uppercase text-white">
+                    SEI ULTIMO! ELIMINAZIONE TRA {koLeftSec}s!
+                  </p>
+                </div>
+              );
+            })()}
+
+          {cc.personalNotice && !(localPlayer?.finished && cc.personalNotice.includes('Posto!')) && (
+            <div
+              className={`px-3.5 py-1.5 rounded-xl border-2 font-display text-[11px] sm:text-xs font-extrabold text-center shadow-lg ${
+                /a segno|ha colpito|scivolato sulla tua|finito nella tua/i.test(cc.personalNotice)
+                  ? 'bg-emerald-950/92 border-emerald-400 text-emerald-100'
+                  : /parato il tuo|parato la tua|evitato il tuo|resistito al tuo/i.test(cc.personalNotice)
+                    ? 'bg-amber-950/92 border-amber-400 text-amber-100'
+                    : 'bg-[#07153D]/90 border-sky-400 text-sky-200'
+              }`}
+            >
               {cc.personalNotice}
             </div>
           )}
         </div>
       )}
 
-      {/* Finished / Spectator Non-Blocking Side Arrows & Slim Bottom Info */}
-      {isCarChaos && cc && hudSnap?.status === 'playing' && localPlayer?.finished && (
+      {/* Finished / Eliminated Spectator Non-Blocking Side Arrows & Slim Bottom Info */}
+      {isCarChaos &&
+        cc &&
+        hudSnap?.status === 'playing' &&
+        (localPlayer?.finished || localPlayer?.carEliminated) && (
         <>
           {carFinishPhase === 'spectate' &&
-            hudSnap.players.some((pl) => !pl.finished && pl.playerId !== activeId) && (
+            hudSnap.players.some(
+              (pl) => !pl.finished && !pl.carEliminated && pl.playerId !== activeId,
+            ) && (
               <>
                 <button
                   type="button"
                   onClick={() => handleCycleSpectator(-1)}
                   aria-label="Giocatore precedente"
-                  className="pointer-events-auto fixed left-2.5 sm:left-5 top-1/2 -translate-y-1/2 z-30 game-btn game-btn-blue w-11 h-14 sm:w-12 sm:h-16 rounded-2xl flex items-center justify-center shadow-xl"
+                  className="pointer-events-auto fixed left-[max(0.75rem,env(safe-area-inset-left))] sm:left-12 md:left-20 lg:left-28 top-1/2 -translate-y-1/2 z-30 game-btn game-btn-blue w-11 h-14 sm:w-12 sm:h-16 rounded-2xl flex items-center justify-center shadow-xl"
                 >
                   <ChevronLeft className="w-7 h-7 stroke-[3]" />
                 </button>
@@ -953,7 +1158,7 @@ export const GameView: React.FC<GameViewProps> = ({
                   type="button"
                   onClick={() => handleCycleSpectator(1)}
                   aria-label="Giocatore successivo"
-                  className="pointer-events-auto fixed right-2.5 sm:right-5 top-1/2 -translate-y-1/2 z-30 game-btn game-btn-blue w-11 h-14 sm:w-12 sm:h-16 rounded-2xl flex items-center justify-center shadow-xl"
+                  className="pointer-events-auto fixed right-[max(0.75rem,env(safe-area-inset-right))] sm:right-12 md:right-20 lg:right-28 top-1/2 -translate-y-1/2 z-30 game-btn game-btn-blue w-11 h-14 sm:w-12 sm:h-16 rounded-2xl flex items-center justify-center shadow-xl"
                 >
                   <ChevronRight className="w-7 h-7 stroke-[3]" />
                 </button>
@@ -963,27 +1168,41 @@ export const GameView: React.FC<GameViewProps> = ({
           <div className="pointer-events-none fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-30 max-w-[90vw]">
             <div
               className={`px-3.5 py-1.5 rounded-full border-2 shadow-lg flex items-center gap-2 whitespace-nowrap ${
-                (localPlayer.carRank ?? 9) === 1
-                  ? 'bg-gradient-to-r from-amber-400/95 to-amber-500/95 border-yellow-200 text-[#06133A]'
-                  : 'bg-[#07153D]/92 border-emerald-400 text-white'
+                localPlayer.carEliminated && !localPlayer.finished
+                  ? 'bg-rose-950/92 border-rose-400 text-white'
+                  : (localPlayer.carRank ?? 9) === 1
+                    ? 'bg-gradient-to-r from-amber-400/95 to-amber-500/95 border-yellow-200 text-[#06133A]'
+                    : 'bg-[#07153D]/92 border-emerald-400 text-white'
               }`}
             >
-              <Trophy
-                className={`w-4 h-4 shrink-0 ${
-                  (localPlayer.carRank ?? 9) === 1 ? 'text-[#06133A]' : 'text-amber-300'
-                }`}
-              />
+              {localPlayer.carEliminated && !localPlayer.finished ? (
+                <Skull className="w-4 h-4 shrink-0 text-rose-400" />
+              ) : (
+                <Trophy
+                  className={`w-4 h-4 shrink-0 ${
+                    (localPlayer.carRank ?? 9) === 1 ? 'text-[#06133A]' : 'text-amber-300'
+                  }`}
+                />
+              )}
               <span className="font-display text-xs sm:text-sm font-extrabold uppercase tracking-wide">
-                {localPlayer.carRank}° Posto
+                {localPlayer.carEliminated && !localPlayer.finished
+                  ? `Eliminato (${localPlayer.carRank}° Posto)`
+                  : `${localPlayer.carRank}° Posto`}
               </span>
               <span className="opacity-50">·</span>
               <span
                 className={`font-display text-[11px] sm:text-xs font-extrabold truncate max-w-[48vw] ${
-                  (localPlayer.carRank ?? 9) === 1 ? 'text-[#06133A]/85' : 'text-sky-200'
+                  localPlayer.carEliminated && !localPlayer.finished
+                    ? 'text-rose-200'
+                    : (localPlayer.carRank ?? 9) === 1
+                      ? 'text-[#06133A]/85'
+                      : 'text-sky-200'
                 }`}
               >
                 {carFinishPhase === 'arrival'
-                  ? 'Parcheggio Automatico'
+                  ? localPlayer.carEliminated && !localPlayer.finished
+                    ? 'Fuori Gara'
+                    : 'Parcheggio Automatico'
                   : spectatedCarName
                     ? `Spettatore: ${spectatedCarName}`
                     : 'Attesa Altri Piloti'}
@@ -1090,7 +1309,7 @@ export const GameView: React.FC<GameViewProps> = ({
       {sceneReady &&
         hudSnap &&
         (hudSnap.status === 'countdown' || hudSnap.status === 'playing') &&
-        !(isCarChaos && localPlayer?.finished) && (
+        !(isCarChaos && (localPlayer?.finished || localPlayer?.carEliminated)) && (
         <MobileControls
           engineRef={engineRef}
           controlScale={controlScale}
@@ -1420,12 +1639,20 @@ export const GameView: React.FC<GameViewProps> = ({
                         </div>
                         <span
                           className={`font-mono-num text-[10px] sm:text-[11px] font-extrabold shrink-0 ${
-                            st.finished ? 'text-emerald-300' : 'text-sky-200'
+                            st.eliminated
+                              ? 'text-rose-400'
+                              : st.finished
+                                ? 'text-emerald-300'
+                                : 'text-sky-200'
                           }`}
                         >
-                          {st.finished && st.finishTimeMs
-                            ? formatMs(st.finishTimeMs)
-                            : `G${st.lap}/${cc.totalLaps}`}
+                          {st.eliminated
+                            ? 'ELIM.'
+                            : st.finished && st.finishTimeMs
+                              ? formatMs(st.finishTimeMs)
+                              : cc.raceFormat === 'knockout'
+                                ? `G${st.lap}`
+                                : `G${st.lap}/${cc.totalLaps}`}
                         </span>
                       </div>
                     );

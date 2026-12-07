@@ -2,10 +2,8 @@ import React, { useEffect, useRef } from 'react';
 import {
   ArcRotateCamera,
   Camera,
-  Color3,
-  DynamicTexture,
   Engine,
-  MeshBuilder,
+  Mesh,
   Scene,
   StandardMaterial,
   Vector3,
@@ -16,6 +14,11 @@ import {
   buildGarageStudioEnvironment,
   GarageStudioHandle,
 } from '../game/babylonGarageStudio.ts';
+import {
+  createCarContactShadowMaterial,
+  createCarContactShadowMesh,
+  updateCarContactShadowSize,
+} from '../game/carShadow.ts';
 import {
   detectSoftwareGlCached,
   getEffectiveQuality,
@@ -47,6 +50,8 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
   const sceneRef = useRef<Scene | null>(null);
   const studioRef = useRef<GarageStudioHandle | null>(null);
   const carRigRef = useRef<BabylonCarRig | null>(null);
+  const shadowPlaneRef = useRef<Mesh | null>(null);
+  const shadowMatsRef = useRef<{ wheel: StandardMaterial; hover: StandardMaterial } | null>(null);
   const lastBuiltCarKeyRef = useRef<string>('');
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
@@ -163,31 +168,31 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
     });
     studioRef.current = studio;
 
-    // Lightweight contact shadow under showcase car (zero shadow-map pass overhead)
-    const shTex = new DynamicTexture('home_contact_shadow', { width: 128, height: 128 }, scene, false);
-    const shCtx = shTex.getContext() as CanvasRenderingContext2D;
-    const shGrad = shCtx.createRadialGradient(64, 64, 6, 64, 64, 62);
-    shGrad.addColorStop(0, 'rgba(0,0,0,0.58)');
-    shGrad.addColorStop(0.55, 'rgba(0,0,0,0.26)');
-    shGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    shCtx.fillStyle = shGrad;
-    shCtx.fillRect(0, 0, 128, 128);
-    shTex.hasAlpha = true;
-    shTex.update();
-    const shMat = new StandardMaterial('home_contact_shadow_m', scene);
-    shMat.diffuseTexture = shTex;
-    shMat.opacityTexture = shTex;
-    shMat.disableLighting = true;
-    shMat.emissiveColor = Color3.Black();
-    shMat.freeze();
-    const shadowPlane = MeshBuilder.CreateGround('home_contact_shadow', { width: 4.2, height: 5.7 }, scene);
-    shadowPlane.position.y = 0.004;
-    shadowPlane.material = shMat;
-    shadowPlane.isPickable = false;
+    // Model-accurate contact shadow resting flush on studio pad top (pad top = -0.01)
+    const wheelShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_wheel_m', {
+      variant: 'wheel',
+      freeze: true,
+    });
+    const hoverShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_hover_m', {
+      variant: 'hover',
+      freeze: true,
+    });
+    shadowMatsRef.current = { wheel: wheelShMat, hover: hoverShMat };
 
     const initialCar = init.normalizedCar;
     const initialSkin = init.skin;
     const initialQuality = init.effQuality;
+    const shadowPlane = createCarContactShadowMesh(
+      scene,
+      'home_contact_shadow',
+      initialCar.modelId,
+      initialCar.modelId === 'hover_delorean' ? hoverShMat : wheelShMat,
+      0.92,
+    );
+    shadowPlane.position.set(0, -0.006, 0.02);
+    shadowPlane.rotation.y = 0.28;
+    shadowPlaneRef.current = shadowPlane;
+
     const initialRig = buildBabylonCarRig(
       scene,
       initialCar,
@@ -199,7 +204,7 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
         disableOutlines: initialQuality !== 'high',
       },
     );
-    initialRig.root.position.set(0, 0.02, 0.02);
+    initialRig.root.position.set(0, -0.008, 0.02);
     initialRig.root.scaling.setAll(0.92);
     initialRig.root.rotation.y = 0.28;
     carRigRef.current = initialRig;
@@ -310,6 +315,11 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
       canvas.removeEventListener('webglcontextlost', onContextLost);
       carRigRef.current?.dispose();
       carRigRef.current = null;
+      shadowPlaneRef.current?.dispose();
+      shadowPlaneRef.current = null;
+      shadowMatsRef.current?.wheel.dispose();
+      shadowMatsRef.current?.hover.dispose();
+      shadowMatsRef.current = null;
       lastBuiltCarKeyRef.current = '';
       studioRef.current?.dispose();
       studioRef.current = null;
@@ -351,11 +361,18 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
           disableOutlines: effQuality !== 'high',
         },
       );
-      rig.root.position.set(0, 0.02, 0.02);
+      rig.root.position.set(0, -0.008, 0.02);
       rig.root.scaling.setAll(0.92);
       rig.root.rotation.y = 0.28;
       carRigRef.current = rig;
       lastBuiltCarKeyRef.current = carKey;
+      if (shadowPlaneRef.current && shadowMatsRef.current) {
+        shadowPlaneRef.current.material =
+          normalizedCar.modelId === 'hover_delorean'
+            ? shadowMatsRef.current.hover
+            : shadowMatsRef.current.wheel;
+        updateCarContactShadowSize(shadowPlaneRef.current, normalizedCar.modelId, 0.92, 1);
+      }
 
       rig.updateState({
         speed: 0,

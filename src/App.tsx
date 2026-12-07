@@ -2,16 +2,18 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   Bell,
+  Bot,
   Check,
   Coins,
-  Compass,
   Download,
+  Lock,
   Pencil,
   RotateCw,
   Settings,
   Shirt,
   Smartphone,
   Trophy,
+  User,
   UserPlus,
   Users,
   X,
@@ -24,13 +26,17 @@ import { FriendsScreen } from './components/FriendsScreen.tsx';
 import { GameView } from './components/GameView.tsx';
 import { LobbyPanorama3D } from './components/LobbyPanorama3D.tsx';
 import { LobbyView } from './components/LobbyView.tsx';
+import { CIRCUIT_TRACK_META } from './components/MapPickerModal.tsx';
 import {
   PlayHubScreen,
   ProfileScreen,
   SettingsScreen,
 } from './components/ModalsAndScreens.tsx';
 import { SkinAvatar } from './components/SkinAvatar.tsx';
+import { SoloSetupModal } from './components/SoloSetupModal.tsx';
+import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
+import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
 import { detectRecommendedQuality } from './game/qualityDetect.ts';
 import { useLandscapeLock } from './hooks/useLandscapeLock.ts';
 import { usePWAInstall } from './hooks/usePWAInstall.ts';
@@ -48,6 +54,9 @@ import {
 } from './services/api.ts';
 import {
   BATTLE_PASS_TIERS,
+  BotDifficulty,
+  CarChaosKnockoutIntervalSec,
+  CarChaosRaceFormat,
   CarConfig,
   CarDecalId,
   CarModelId,
@@ -56,6 +65,7 @@ import {
   CarTrailId,
   CarWheelId,
   CharacterSkin,
+  CircuitTrackId,
   ControlLayout,
   DEFAULT_CAR_CONFIG,
   DEFAULT_CONTROL_LAYOUT,
@@ -336,7 +346,14 @@ export default function App() {
 
   const [room, setRoom] = useState<RoomState | null>(null);
   const [matchInitialSnap, setMatchInitialSnap] = useState<MatchSnapshot | null>(null);
-  const [trainingConfig, setTrainingConfig] = useState<{ worldId: WorldId; mode: GameMode } | null>(null);
+  const [trainingConfig, setTrainingConfig] = useState<{
+    worldId: WorldId;
+    mode: GameMode;
+    botCount?: number;
+    botDifficulty?: BotDifficulty;
+    raceFormat?: CarChaosRaceFormat;
+    knockoutIntervalSec?: CarChaosKnockoutIntervalSec;
+  } | null>(null);
   const [rewards, setRewards] = useState<{ won: boolean; xpEarned: number; coinsEarned: number } | null>(null);
   const [toastQueue, setToastQueue] = useState<Array<{ id: string; message: string }>>([]);
   const [friendsState, setFriendsState] = useState<FriendsStateSnapshot>({
@@ -362,6 +379,18 @@ export default function App() {
   const [controlLayout, setControlLayout] = useState<ControlLayout>(loadControlLayout);
   const [carCamScale, setCarCamScale] = useState<number>(loadCarCamScale);
   const [showControlEditor, setShowControlEditor] = useState(false);
+  const [soloTrack, setSoloTrack] = useState<CircuitTrackId>(() => getPreferredCircuitTrack());
+  const [soloWithBots, setSoloWithBots] = useState(true);
+  const [soloBotCount, setSoloBotCount] = useState<number>(8);
+  const [soloBotDifficulty, setSoloBotDifficulty] = useState<BotDifficulty>(() => {
+    const saved = localStorage.getItem('cc_solo_bot_diff');
+    return saved === 'easy' || saved === 'medium' || saved === 'hard' ? saved : 'medium';
+  });
+  const [soloRaceFormat, setSoloRaceFormat] = useState<CarChaosRaceFormat>(() =>
+    localStorage.getItem('cc_solo_fmt') === 'knockout' ? 'knockout' : 'standard',
+  );
+  const [soloKnockoutInterval, setSoloKnockoutInterval] = useState<CarChaosKnockoutIntervalSec>(20);
+  const [showSoloSetupModal, setShowSoloSetupModal] = useState(false);
 
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const pwa = usePWAInstall();
@@ -729,11 +758,13 @@ export default function App() {
       }
     };
 
-    const kickFromRoomOnDrop = (reason: string) => {
+    const kickFromRoomOnDrop = (reason: string, notifyServer = false) => {
       clearMatchDropTimer();
       const activeRoom = roomRef.current;
       if (!activeRoom) return;
-      client.send({ type: 'leave_room' });
+      if (notifyServer) {
+        client.send({ type: 'leave_room' });
+      }
       roomRef.current = null;
       setRoom(null);
       setMatchInitialSnap(null);
@@ -742,6 +773,17 @@ export default function App() {
         setScreen('home');
       }
       showToast(reason);
+    };
+
+    const scheduleDropKick = (reason: string, delayMs: number) => {
+      if (!roomRef.current || matchDropKickTimerRef.current !== null) return;
+      matchDropKickTimerRef.current = window.setTimeout(() => {
+        matchDropKickTimerRef.current = null;
+        if (!roomRef.current) return;
+        if (screenRef.current === 'lobby' || screenRef.current === 'playing') {
+          kickFromRoomOnDrop(reason, false);
+        }
+      }, delayMs);
     };
 
     client.connect({
@@ -753,23 +795,18 @@ export default function App() {
         }
         if (roomRef.current) {
           if (screenRef.current === 'lobby') {
-            kickFromRoomOnDrop('Connessione persa o assente: disconnesso dalla lobby.');
-          } else if (screenRef.current === 'playing' && matchDropKickTimerRef.current === null) {
-            matchDropKickTimerRef.current = window.setTimeout(() => {
-              matchDropKickTimerRef.current = null;
-              if (roomRef.current && screenRef.current === 'playing') {
-                kickFromRoomOnDrop('Connessione persa: partita interrotta.');
-              }
-            }, 7500);
+            scheduleDropKick('Connessione persa o assente: disconnesso dalla lobby.', 15000);
+          } else if (screenRef.current === 'playing') {
+            scheduleDropKick('Connessione persa: partita interrotta.', 8500);
           }
         }
       },
       onConnectionIssue: (reason) => {
         if (!roomRef.current) return;
         if (screenRef.current === 'lobby') {
-          kickFromRoomOnDrop(`${reason} Disconnesso dalla lobby.`);
+          scheduleDropKick(`${reason} Disconnesso dalla lobby.`, 15000);
         } else if (screenRef.current === 'playing' && reason === 'Connessione internet assente.') {
-          kickFromRoomOnDrop('Connessione internet assente: rimosso dalla partita.');
+          scheduleDropKick('Connessione internet assente: rimosso dalla partita.', 6000);
         }
       },
       onSessionRecovered: (recoveredProfile) => {
@@ -881,6 +918,10 @@ export default function App() {
 
   const handleMatchSceneReady = useCallback(() => {
     mpRef.current?.send({ type: 'match_ready' });
+  }, []);
+
+  const handleSkipIntro = useCallback(() => {
+    mpRef.current?.send({ type: 'skip_intro' });
   }, []);
 
   const handleSendMatchInput = useCallback((inp: PlayerInput) => {
@@ -1050,6 +1091,7 @@ export default function App() {
       worldId,
       isPublic,
       ropeLength: 7.5,
+      trackId: getPreferredCircuitTrack(),
     });
   };
 
@@ -1070,6 +1112,7 @@ export default function App() {
         targetPlayerId,
         createIfNeeded: !room,
         mode: 'carchaos6',
+        trackId: getPreferredCircuitTrack(),
       });
     },
     [wsConnected, room],
@@ -1096,10 +1139,24 @@ export default function App() {
     [refreshFriends, showToast],
   );
 
-  const handleStartTraining = (worldId: WorldId = 'circuit', mode: GameMode = 'carchaos') => {
+  const handleStartTraining = (
+    worldId: WorldId = 'circuit',
+    mode: GameMode = 'carchaos',
+    botCount = 8,
+    botDifficulty: BotDifficulty = soloBotDifficulty,
+    raceFormat: CarChaosRaceFormat = soloRaceFormat,
+    knockoutIntervalSec: CarChaosKnockoutIntervalSec = soloKnockoutInterval,
+  ) => {
     soundEngine.unlock();
     setRewards(null);
-    setTrainingConfig({ worldId, mode });
+    setTrainingConfig({
+      worldId,
+      mode,
+      botCount,
+      botDifficulty,
+      raceFormat,
+      knockoutIntervalSec,
+    });
     setScreen('playing');
   };
 
@@ -1395,16 +1452,8 @@ export default function App() {
       {screen === 'play' && (
         <PlayHubScreen
           wsConnected={wsConnected}
-          serverWaking={serverWaking}
-          profile={profile}
-          quality={quality}
-          onUpdateCar={handleUpdateCar}
-          onUpdateSkin={handleUpdateSkin}
-          onUnlockItem={handleUnlockItem}
-          onStartCarChaosSolo={() => handleStartTraining('circuit', 'carchaos')}
           onCreateRoom={handleCreateRoom}
           onJoinCode={handleJoinCode}
-          onRetryConnect={() => void wakeAndReconnect()}
           onBack={() => setScreen('home')}
         />
       )}
@@ -1471,6 +1520,10 @@ export default function App() {
         <GameView
           mode={trainingConfig ? trainingConfig.mode : matchInitialSnap!.mode}
           worldId={trainingConfig ? trainingConfig.worldId : matchInitialSnap!.worldId}
+          botCount={trainingConfig?.botCount ?? 8}
+          botDifficulty={trainingConfig?.botDifficulty ?? soloBotDifficulty}
+          raceFormat={trainingConfig?.raceFormat ?? soloRaceFormat}
+          knockoutIntervalSec={trainingConfig?.knockoutIntervalSec ?? soloKnockoutInterval}
           localPlayerId={profile.id}
           username={profile.username}
           skin={profile.equippedSkin}
@@ -1483,6 +1536,7 @@ export default function App() {
           initialSnapshot={matchInitialSnap}
           subscribeSnapshot={subscribeMatchSnapshot}
           onMatchSceneReady={handleMatchSceneReady}
+          onSkipIntro={handleSkipIntro}
           isHost={room?.hostId === profile.id}
           rewards={rewards}
           onQualityChange={(q) => {
@@ -1609,7 +1663,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setScreen('friends')}
-                className="relative game-btn game-btn-green w-[74px] h-[74px] sm:w-[88px] sm:h-[88px] compact-h:w-[58px] compact-h:h-[58px] rounded-2xl p-1.5 flex flex-col items-center justify-center gap-0.5 sm:gap-1 shrink-0"
+                className="relative game-btn game-btn-green w-[74px] h-[74px] sm:w-[88px] sm:h-[88px] compact-h:w-[58px] compact-h:h-[58px] rounded-2xl p-1.5 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shrink-0"
                 aria-label="Amici"
               >
                 {(friendsState.incomingRequests.length + lobbyInvites.length) > 0 && (
@@ -1621,29 +1675,41 @@ export default function App() {
                 <span className="font-display text-[9px] sm:text-[10.5px] compact-h:text-[8px] font-extrabold uppercase tracking-tight text-stroke-sm leading-none whitespace-nowrap">
                   Amici
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-[#06133A] border border-[#07153D] text-[8px] sm:text-[9px] compact-h:text-[7.5px] font-mono-num font-extrabold text-emerald-300 leading-none whitespace-nowrap">
-                  {friendsState.friends.filter((f) => f.online).length}/{friendsState.friends.length}
-                </span>
               </button>
 
               {/* Square Armadietto Button (BELOW Amici) */}
               <button
                 type="button"
                 onClick={() => setScreen('customize')}
-                className="game-btn game-btn-cyan w-[74px] h-[74px] sm:w-[88px] sm:h-[88px] compact-h:w-[58px] compact-h:h-[58px] rounded-2xl p-1.5 flex flex-col items-center justify-center gap-0.5 sm:gap-1 shrink-0"
+                className="game-btn game-btn-cyan w-[74px] h-[74px] sm:w-[88px] sm:h-[88px] compact-h:w-[58px] compact-h:h-[58px] rounded-2xl p-1.5 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shrink-0"
                 aria-label="Armadietto"
               >
                 <Shirt className="w-7 h-7 sm:w-9 sm:h-9 compact-h:w-5 compact-h:h-5 text-white drop-shadow-[0_2px_0_#07153D] shrink-0 stroke-[2.4]" />
                 <span className="font-display text-[9px] sm:text-[10.5px] compact-h:text-[8px] font-extrabold uppercase tracking-tight text-stroke-sm leading-none whitespace-nowrap">
                   Armadietto
                 </span>
-                <span className="px-1 py-0.5 rounded bg-amber-300 border border-[#07153D] text-[8px] sm:text-[9px] compact-h:text-[7.5px] font-mono-num font-extrabold text-[#07153D] leading-none">
-                  {profile.unlockedCosmetics.length}/{getAllCosmeticIds().length}
+              </button>
+            </div>
+
+            {/* Right-Middle Vertically Centered: Lobby Privata (styled identically to Amici / Armadietto) */}
+            <div className="pointer-events-auto absolute right-[max(0.5rem,env(safe-area-inset-right))] sm:right-[max(1.25rem,env(safe-area-inset-right))] top-1/2 -translate-y-1/2 z-20 flex flex-col items-end">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.unlock();
+                  setScreen('play');
+                }}
+                className="game-btn game-btn-blue w-[74px] h-[74px] sm:w-[88px] sm:h-[88px] compact-h:w-[58px] compact-h:h-[58px] rounded-2xl p-1.5 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shrink-0"
+                aria-label="Lobby Privata"
+              >
+                <Lock className="w-7 h-7 sm:w-9 sm:h-9 compact-h:w-5 compact-h:h-5 text-white drop-shadow-[0_2px_0_#07153D] shrink-0 stroke-[2.4]" />
+                <span className="font-display text-[8px] sm:text-[9.5px] compact-h:text-[7px] font-extrabold uppercase tracking-tighter text-stroke-sm leading-none whitespace-nowrap">
+                  Lobby Privata
                 </span>
               </button>
             </div>
 
-            {/* Bottom Corners: Left (Battle Pass) & Right (Solo Senza Bot above larger GIOCA) */}
+            {/* Bottom Corners: Left (Battle Pass) & Right (Tall Map Button + Spacing + GIOCA) */}
             <div className="mt-auto px-2 sm:px-5 pb-1.5 sm:pb-3 compact-h:pb-1 flex items-end justify-between gap-2 sm:gap-4">
               {/* Bottom-Left: Battle Pass Widget */}
               <div className="pointer-events-auto flex flex-col items-start min-w-0 max-w-[49vw]">
@@ -1679,27 +1745,66 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Bottom-Right Stack: Compact Solo Senza Bot above Larger GIOCA */}
-              <div className="pointer-events-auto flex flex-col items-end gap-2 sm:gap-3 compact-h:gap-1.5 shrink-0">
-                {/* Solo Practice Race WITHOUT Bots (smaller secondary CTA) */}
-                <button
-                  type="button"
-                  onClick={() => handleStartTraining('circuit', 'solo_no_bots')}
-                  className="game-btn game-btn-blue rounded-xl px-3 sm:px-4 py-1.5 sm:py-2 compact-h:py-1 flex items-center justify-center gap-1.5 min-w-[128px] sm:min-w-[152px]"
-                >
-                  <Compass className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white drop-shadow-[0_2px_0_#1c0d06] shrink-0 stroke-[2.4]" />
-                  <span className="font-display text-[11px] sm:text-xs compact-h:text-[10px] font-extrabold uppercase tracking-wide text-stroke-sm whitespace-nowrap">
-                    Solo Senza Bot
-                  </span>
-                </button>
-
-                {/* Dominant Hero GIOCA Button */}
+              {/* Bottom-Right Stack: Tall Full-Bleed Map Preview Button -> Gap -> Hero GIOCA */}
+              <div className="pointer-events-auto flex flex-col items-end gap-3 sm:gap-4 compact-h:gap-2 shrink-0">
+                {/* Tall Rectangular Map Button with Full-Background Track Photo & Bottom Info */}
                 <button
                   type="button"
                   onClick={() => {
                     soundEngine.unlock();
-                    setScreen('play');
+                    setShowSoloSetupModal(true);
                   }}
+                  style={{ background: CIRCUIT_TRACK_META[soloTrack].gradient }}
+                  className="group relative rounded-2xl overflow-hidden border-[2.5px] border-[#07153D] shadow-[0_5px_0_#07153D] active:translate-y-0.5 transition-all hover:brightness-105 w-[184px] sm:w-[244px] compact-h:w-[172px] h-[94px] sm:h-[126px] compact-h:h-[68px] text-left shrink-0"
+                  aria-label="Scegli mappa e bot"
+                >
+                  <TrackPreviewImage
+                    trackId={soloTrack}
+                    alt={CIRCUIT_TRACK_META[soloTrack].name}
+                    className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06133A]/95 via-[#06133A]/35 to-transparent" />
+                  <div className="absolute bottom-0 left-0 right-0 px-2.5 sm:px-3 py-1.5 sm:py-2 compact-h:py-1 leading-tight">
+                    <p className="font-display text-xs sm:text-sm compact-h:text-[10.5px] font-extrabold text-white text-stroke-sm truncate">
+                      {CIRCUIT_TRACK_META[soloTrack].name}
+                    </p>
+                    <p className="mt-0.5 flex items-center gap-1 text-[10px] sm:text-[11px] compact-h:text-[8.5px] font-extrabold uppercase text-amber-300 truncate">
+                      {soloWithBots ? (
+                        <>
+                          <Bot className="w-3 h-3 shrink-0" />
+                          <span>
+                            Con {soloBotCount} Bot ·{' '}
+                            {soloBotDifficulty === 'easy'
+                              ? 'Facile'
+                              : soloBotDifficulty === 'hard'
+                                ? 'Difficile'
+                                : 'Media'}
+                            {soloRaceFormat === 'knockout' ? ` · KO ${soloKnockoutInterval}s` : ''}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <User className="w-3 h-3 text-cyan-300 shrink-0" />
+                          <span className="text-cyan-300">Da Solo</span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Hero GIOCA Button */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleStartTraining(
+                      'circuit',
+                      soloWithBots ? 'carchaos' : 'solo_no_bots',
+                      soloWithBots ? soloBotCount : 0,
+                      soloBotDifficulty,
+                      soloWithBots ? soloRaceFormat : 'standard',
+                      soloKnockoutInterval,
+                    )
+                  }
                   className="game-btn game-btn-yellow rounded-2xl px-8 sm:px-12 py-3.5 sm:py-4.5 compact-h:py-2.5 min-w-[184px] sm:min-w-[244px] compact-h:min-w-[172px] font-display text-xl sm:text-3xl compact-h:text-lg font-extrabold uppercase tracking-wider text-stroke-md flex items-center justify-center shrink-0"
                 >
                   <span>GIOCA</span>
@@ -1708,6 +1813,34 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Map & Mode Selector Window */}
+      {showSoloSetupModal && (
+        <SoloSetupModal
+          selectedTrack={soloTrack}
+          withBots={soloWithBots}
+          botCount={soloBotCount}
+          botDifficulty={soloBotDifficulty}
+          raceFormat={soloRaceFormat}
+          knockoutIntervalSec={soloKnockoutInterval}
+          onChangeTrack={(trackId) => {
+            setSoloTrack(trackId);
+            setPreferredCircuitTrack(trackId);
+          }}
+          onChangeWithBots={(withBots) => setSoloWithBots(withBots)}
+          onChangeBotCount={(cnt) => setSoloBotCount(cnt)}
+          onChangeBotDifficulty={(diff) => {
+            setSoloBotDifficulty(diff);
+            localStorage.setItem('cc_solo_bot_diff', diff);
+          }}
+          onChangeRaceFormat={(fmt) => {
+            setSoloRaceFormat(fmt);
+            localStorage.setItem('cc_solo_fmt', fmt);
+          }}
+          onChangeKnockoutInterval={(sec) => setSoloKnockoutInterval(sec)}
+          onClose={() => setShowSoloSetupModal(false)}
+        />
       )}
 
       {/* Drag-and-Drop Touch Control Layout Editor */}

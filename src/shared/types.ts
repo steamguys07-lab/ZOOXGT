@@ -905,15 +905,15 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
   },
   hatchback_sports: {
     massKg: 1080,
-    engineForce: 40.5,
+    engineForce: 40.8,
     topSpeedMs: 40.5,
     brakeForce: 45.0,
     reverseTopSpeedMs: 14.0,
-    tireGrip: 1.14,
-    cornerStiffness: 11.2,
-    oversteerBias: 0.21,
-    steerAuthority: 2.45,
-    yawDamping: 9.1,
+    tireGrip: 1.15,
+    cornerStiffness: 11.4,
+    oversteerBias: 0.2,
+    steerAuthority: 2.44,
+    yawDamping: 9.2,
     suspStiffness: 142,
     suspDamping: 17.0,
     maxRollRad: 0.092,
@@ -922,15 +922,15 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
   },
   kart: {
     massKg: 460,
-    engineForce: 45.0,
+    engineForce: 45.5,
     topSpeedMs: 38.5,
     brakeForce: 50.0,
     reverseTopSpeedMs: 13.5,
-    tireGrip: 1.26,
-    cornerStiffness: 13.2,
-    oversteerBias: 0.16,
+    tireGrip: 1.28,
+    cornerStiffness: 13.5,
+    oversteerBias: 0.14,
     steerAuthority: 2.66,
-    yawDamping: 10.2,
+    yawDamping: 10.6,
     suspStiffness: 180,
     suspDamping: 20.5,
     maxRollRad: 0.052,
@@ -939,15 +939,15 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
   },
   sedan_sports: {
     massKg: 1320,
-    engineForce: 39.5,
+    engineForce: 40.2,
     topSpeedMs: 42.6,
     brakeForce: 44.0,
     reverseTopSpeedMs: 14.2,
-    tireGrip: 1.04,
-    cornerStiffness: 10.2,
-    oversteerBias: 0.32,
+    tireGrip: 1.05,
+    cornerStiffness: 10.4,
+    oversteerBias: 0.29,
     steerAuthority: 2.36,
-    yawDamping: 8.3,
+    yawDamping: 8.5,
     suspStiffness: 136,
     suspDamping: 16.5,
     maxRollRad: 0.098,
@@ -960,11 +960,11 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     topSpeedMs: 40.0,
     brakeForce: 42.0,
     reverseTopSpeedMs: 13.8,
-    tireGrip: 1.18,
-    cornerStiffness: 11.0,
-    oversteerBias: 0.19,
-    steerAuthority: 2.2,
-    yawDamping: 9.3,
+    tireGrip: 1.24,
+    cornerStiffness: 12.2,
+    oversteerBias: 0.17,
+    steerAuthority: 2.24,
+    yawDamping: 9.6,
     suspStiffness: 120,
     suspDamping: 15.0,
     maxRollRad: 0.125,
@@ -978,10 +978,10 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     brakeForce: 46.5,
     reverseTopSpeedMs: 15.0,
     tireGrip: 1.03,
-    cornerStiffness: 10.4,
-    oversteerBias: 0.33,
-    steerAuthority: 2.34,
-    yawDamping: 8.2,
+    cornerStiffness: 10.3,
+    oversteerBias: 0.36,
+    steerAuthority: 2.38,
+    yawDamping: 7.9,
     suspStiffness: 144,
     suspDamping: 17.5,
     maxRollRad: 0.096,
@@ -994,11 +994,11 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     topSpeedMs: 41.8,
     brakeForce: 40.0,
     reverseTopSpeedMs: 13.5,
-    tireGrip: 0.96,
-    cornerStiffness: 9.4,
-    oversteerBias: 0.29,
+    tireGrip: 0.94,
+    cornerStiffness: 9.0,
+    oversteerBias: 0.34,
     steerAuthority: 2.08,
-    yawDamping: 7.8,
+    yawDamping: 7.5,
     suspStiffness: 108,
     suspDamping: 14.0,
     maxRollRad: 0.14,
@@ -1013,9 +1013,9 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     reverseTopSpeedMs: 15.5,
     tireGrip: 1.16,
     cornerStiffness: 12.0,
-    oversteerBias: 0.27,
-    steerAuthority: 2.48,
-    yawDamping: 8.8,
+    oversteerBias: 0.31,
+    steerAuthority: 2.52,
+    yawDamping: 8.4,
     suspStiffness: 168,
     suspDamping: 19.5,
     maxRollRad: 0.07,
@@ -1030,7 +1030,7 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     reverseTopSpeedMs: 16.0,
     tireGrip: 1.19,
     cornerStiffness: 12.3,
-    oversteerBias: 0.26,
+    oversteerBias: 0.25,
     steerAuthority: 2.5,
     yawDamping: 9.0,
     suspStiffness: 172,
@@ -1045,11 +1045,11 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     topSpeedMs: 49.4,
     brakeForce: 51.5,
     reverseTopSpeedMs: 16.5,
-    tireGrip: 1.24,
-    cornerStiffness: 12.8,
-    oversteerBias: 0.22,
-    steerAuthority: 2.54,
-    yawDamping: 9.4,
+    tireGrip: 1.25,
+    cornerStiffness: 13.0,
+    oversteerBias: 0.29,
+    steerAuthority: 2.6,
+    yawDamping: 8.4,
     suspStiffness: 176,
     suspDamping: 20.5,
     maxRollRad: 0.058,
@@ -1063,10 +1063,10 @@ export const CAR_PHYSICS_SPECS: Record<CarModelId, CarPhysicsSpec> = {
     brakeForce: 52.0,
     reverseTopSpeedMs: 17.0,
     tireGrip: 1.28,
-    cornerStiffness: 13.0,
+    cornerStiffness: 13.2,
     oversteerBias: 0.2,
-    steerAuthority: 2.58,
-    yawDamping: 9.6,
+    steerAuthority: 2.56,
+    yawDamping: 9.5,
     suspStiffness: 150,
     suspDamping: 18.0,
     maxRollRad: 0.105,
@@ -1108,7 +1108,11 @@ export function normalizeCarConfig(raw?: Partial<CarConfig> | null): CarConfig {
 
 export type CarPowerupKind =
   | 'homing_missile'
+  | 'triple_missile'
+  | 'leader_missile'
   | 'bomb'
+  | 'oil_slick'
+  | 'mud_trap'
   | 'lightning'
   | 'turbo'
   | 'shockwave'
@@ -1125,11 +1129,35 @@ export const CAR_POWERUP_META: Record<
     color: '#EF4444',
     desc: 'Insegue il pilota davanti e provoca danni pesanti',
   },
+  triple_missile: {
+    name: 'Triplo Missile',
+    short: '3x Razzi',
+    color: '#FB923C',
+    desc: 'Spara 3 razzi veloci dritti in linea retta',
+  },
+  leader_missile: {
+    name: 'Colpo del Leader',
+    short: 'Leader',
+    color: '#DC2626',
+    desc: 'Mega-razzo che vola alto e esplode sul 1° in classifica',
+  },
   bomb: {
     name: 'Bomba',
     short: 'Bomba',
     color: '#F97316',
     desc: 'Piazza dietro di te una mina esplosiva sulla strada',
+  },
+  oil_slick: {
+    name: "Macchia d'Olio",
+    short: 'Olio',
+    color: '#334155',
+    desc: 'Fa sbandare e perdere aderenza per 1,5s chi ci passa sopra',
+  },
+  mud_trap: {
+    name: 'Trappola Fango',
+    short: 'Fango',
+    color: '#92400E',
+    desc: 'Resta a lungo in pista, attira le auto vicine e le frena',
   },
   lightning: {
     name: 'Fulmine',
@@ -1167,6 +1195,9 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
 export type CircuitWeather = 'sunny' | 'rain' | 'storm' | 'windy' | 'foggy';
 export type CircuitTimeOfDay = 'day' | 'sunset' | 'night';
+export type CircuitTrackId = 'classic' | 'ring';
+export type CarChaosRaceFormat = 'standard' | 'knockout';
+export type CarChaosKnockoutIntervalSec = 15 | 20 | 25 | 30;
 
 export interface CarChaosSettings {
   laps: 2 | 3 | 5;
@@ -1176,6 +1207,9 @@ export interface CarChaosSettings {
   disabledPowerups?: CarPowerupKind[];
   weather?: CircuitWeather;
   timeOfDay?: CircuitTimeOfDay;
+  trackId?: CircuitTrackId;
+  raceFormat?: CarChaosRaceFormat;
+  knockoutIntervalSec?: CarChaosKnockoutIntervalSec;
 }
 
 export const DEFAULT_CARCHAOS_SETTINGS: CarChaosSettings = {
@@ -1186,6 +1220,9 @@ export const DEFAULT_CARCHAOS_SETTINGS: CarChaosSettings = {
   disabledPowerups: [],
   weather: 'sunny',
   timeOfDay: 'day',
+  trackId: 'classic',
+  raceFormat: 'standard',
+  knockoutIntervalSec: 20,
 };
 
 export interface CarItemBoxState {
@@ -1196,9 +1233,11 @@ export interface CarItemBoxState {
   respawnTimer: number;
 }
 
+export type CarProjectileKind = 'homing_missile' | 'straight_rocket' | 'leader_missile';
+
 export interface CarProjectileState {
   id: string;
-  kind: 'homing_missile';
+  kind: CarProjectileKind;
   ownerId: string;
   targetId?: string | null;
   pos: Vec3;
@@ -1207,8 +1246,11 @@ export interface CarProjectileState {
   life: number;
 }
 
+export type CarBombKind = 'bomb' | 'oil_slick' | 'mud_trap';
+
 export interface CarBombState {
   id: string;
+  kind?: CarBombKind;
   ownerId: string;
   pos: Vec3;
   armTimer: number;
@@ -1240,6 +1282,7 @@ export interface CarStandingEntry {
   rank: number;
   lap: number;
   finished: boolean;
+  eliminated?: boolean;
   finishTimeMs: number | null;
   carHp: number;
   destroyed: boolean;
@@ -1254,8 +1297,15 @@ export interface CarChaosMatchState {
   timeRemainingMs: number;
   finishCountdownMs: number | null;
   winnerPlayerId: string | null;
+  raceFormat?: CarChaosRaceFormat;
+  knockoutIntervalSec?: number;
+  knockoutTimerMs?: number;
+  knockoutRound?: number;
+  lastEliminatedName?: string | null;
   introElapsedMs?: number;
   introDurationMs?: number;
+  introSkipVotes?: string[];
+  introSkipRequired?: number;
   itemBoxes: CarItemBoxState[];
   projectiles: CarProjectileState[];
   bombs: CarBombState[];
@@ -1264,6 +1314,7 @@ export interface CarChaosMatchState {
   standings: CarStandingEntry[];
   weather?: CircuitWeather;
   timeOfDay?: CircuitTimeOfDay;
+  trackId?: CircuitTrackId;
   personalNotice?: string;
   lastProcessedSeq?: Record<string, number>;
   simStep?: number;
@@ -1781,8 +1832,6 @@ export interface PlayerInputStep {
 }
 
 export interface PlayerInput {
-  /** Interpolation delay (ms) this client renders remote cars with; used for lag compensation. */
-  netInterpMs?: number;
   seq?: number;
   steps?: PlayerInputStep[];
   moveX: number;
@@ -1856,6 +1905,8 @@ export interface PlayerSimState {
   carTurboTimer?: number;
   carShieldTimer?: number;
   carSlowTimer?: number;
+  carOilSpinTimer?: number;
+  carOilSpinDir?: number;
   carHitTimer?: number;
   carRepairTimer?: number;
   carDestroyedTimer?: number;
@@ -1866,6 +1917,7 @@ export interface PlayerSimState {
   carRank?: number;
   carProgress?: number;
   carFinished?: boolean;
+  carEliminated?: boolean;
   carFinishTimeMs?: number | null;
   carFinishOrder?: number;
   isBot?: boolean;
@@ -1949,6 +2001,9 @@ export interface GameEvent {
     | 'car_missile'
     | 'car_bomb_drop'
     | 'car_bomb_explode'
+    | 'car_oil_slip'
+    | 'car_mud_hit'
+    | 'car_knockout'
     | 'car_lightning_warn'
     | 'car_lightning_hit'
     | 'car_turbo'
@@ -1957,6 +2012,7 @@ export interface GameEvent {
     | 'car_shield'
     | 'car_shield_block'
     | 'car_hit'
+    | 'car_wall_hit'
     | 'car_collision'
     | 'car_jump'
     | 'car_land'
@@ -2042,9 +2098,6 @@ export interface MatchSnapshot {
   infection?: InfectionMatchState;
   hideSeek?: HideSeekMatchState;
   carChaos?: CarChaosMatchState;
-  /** Set on synthetic snapshots that only carry a binary network state frame (see netcode.ts). */
-  netOnly?: boolean;
-  netFrame?: import('./netcode.ts').NetFrame;
 }
 
 export interface RoomMember {
@@ -2083,28 +2136,6 @@ export interface RoomSummary {
   playerCount: number;
   maxPlayers: number;
   status: string;
-}
-
-export const TEAM_META = [
-  { id: 0, name: 'Squadra Corallo', color: '#FF4D6D' },
-  { id: 1, name: 'Squadra Ciano', color: '#06B6D4' },
-  { id: 2, name: 'Squadra Oro', color: '#F59E0B' },
-  { id: 3, name: 'Squadra Verde', color: '#22C55E' },
-];
-
-export interface CarGearProfile {
-  gears: number;
-  upThresholds: number[];
-}
-
-export function getCarGearProfile(modelId?: string): CarGearProfile {
-  if (modelId === 'kart') {
-    return { gears: 4, upThresholds: [0, 0.28, 0.55, 0.8, 2.0] };
-  }
-  if (modelId === 'race' || modelId === 'vortex_gt' || modelId === 'hyperion_x') {
-    return { gears: 6, upThresholds: [0, 0.19, 0.36, 0.54, 0.71, 0.87, 2.0] };
-  }
-  return { gears: 5, upThresholds: [0, 0.22, 0.43, 0.65, 0.84, 2.0] };
 }
 
 export interface FriendEntry {
@@ -2150,12 +2181,18 @@ export interface LobbyInviteEntry {
   id: string;
   roomId: string;
   roomCode: string;
-  mode: RoomMode;
   worldId: WorldId;
+  mode: RoomMode;
   fromPlayerId: string;
   fromUsername: string;
   fromSkin: CharacterSkin;
   fromWins: number;
-  createdAt: string;
+  createdAt: number;
 }
 
+export const TEAM_META = [
+  { id: 0, name: 'Squadra Corallo', color: '#FF4D6D' },
+  { id: 1, name: 'Squadra Ciano', color: '#06B6D4' },
+  { id: 2, name: 'Squadra Oro', color: '#F59E0B' },
+  { id: 3, name: 'Squadra Verde', color: '#22C55E' },
+];

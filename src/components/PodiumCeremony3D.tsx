@@ -17,11 +17,17 @@ import { Crown, Trophy } from 'lucide-react';
 import { BabylonCarRig, buildBabylonCarRig } from '../game/babylonCarRig.ts';
 import { buildGarageStudioEnvironment } from '../game/babylonGarageStudio.ts';
 import {
+  createCarContactShadowMaterial,
+  createCarContactShadowMesh,
+  updateCarContactShadowSize,
+} from '../game/carShadow.ts';
+import {
   detectSoftwareGlCached,
   getEffectiveQuality,
   getMaxDprForQuality,
 } from '../game/qualityDetect.ts';
 import {
+  CarModelId,
   CarStandingEntry,
   DEFAULT_CAR_CONFIG,
   DEFAULT_SKIN,
@@ -257,10 +263,23 @@ const PodiumCeremony3DInner: React.FC<PodiumCeremony3DProps> = ({
       });
     }
 
+    const wheelShMat = createCarContactShadowMaterial(scene, 'podium_sh_wheel_m', {
+      variant: 'wheel',
+      freeze: true,
+    });
+    const hoverShMat = createCarContactShadowMaterial(scene, 'podium_sh_hover_m', {
+      variant: 'hover',
+      freeze: true,
+    });
+    disposables.push(wheelShMat, hoverShMat);
+
     // Build real customized 3D cars + drivers for the top 3
     interface PodiumCarEntry {
       playerId: string;
       rig: BabylonCarRig;
+      shadow: Mesh;
+      modelId: CarModelId;
+      carScale: number;
       slot: PodiumSlot;
     }
     const carEntries: PodiumCarEntry[] = topThree.map((st, idx) => {
@@ -272,10 +291,21 @@ const PodiumCeremony3DInner: React.FC<PodiumCeremony3DProps> = ({
         lowDetail: effQuality === 'low',
         disableOutlines: effQuality !== 'high',
       });
-      rig.root.scaling.setAll(slot.rank === 1 ? 0.78 : 0.72);
-      rig.root.position.set(slot.x, slot.pedestalH + 0.02, slot.z - 4.2);
+      const carScale = slot.rank === 1 ? 0.78 : 0.72;
+      rig.root.scaling.setAll(carScale);
+      rig.root.position.set(slot.x, slot.pedestalH - 0.008, slot.z - 4.2);
       rig.root.rotation.y = slot.rotY;
-      return { playerId: st.playerId, rig, slot };
+      const shadow = createCarContactShadowMesh(
+        scene,
+        `podium_sh_${st.playerId}_${idx}`,
+        cfg.modelId,
+        cfg.modelId === 'hover_delorean' ? hoverShMat : wheelShMat,
+        carScale,
+      );
+      shadow.position.set(slot.x, slot.pedestalH - 0.006, slot.z - 4.2);
+      shadow.rotation.y = slot.rotY;
+      disposables.push(shadow);
+      return { playerId: st.playerId, rig, shadow, modelId: cfg.modelId, carScale, slot };
     });
 
     let disposed = false;
@@ -343,9 +373,18 @@ const PodiumCeremony3DInner: React.FC<PodiumCeremony3DProps> = ({
           arriveT >= 1 && entry.slot.rank === 1
             ? Math.abs(Math.sin(elapsed * 3.8)) * 0.035
             : 0;
-        entry.rig.root.position.set(entry.slot.x, entry.slot.pedestalH + 0.02 + bounce, currentZ);
+        entry.rig.root.position.set(entry.slot.x, entry.slot.pedestalH - 0.008 + bounce, currentZ);
         entry.rig.root.rotation.y =
           entry.slot.rotY + Math.sin(elapsed * 0.8 + entry.slot.rank) * 0.08;
+        entry.shadow.position.set(entry.slot.x, entry.slot.pedestalH - 0.006, currentZ);
+        entry.shadow.rotation.y = entry.rig.root.rotation.y;
+        entry.shadow.visibility = Math.max(0.74, 1 - bounce * 5);
+        updateCarContactShadowSize(
+          entry.shadow,
+          entry.modelId,
+          entry.carScale,
+          1 + bounce * 1.4,
+        );
         entry.rig.updateState({
           speed: arriveT < 1 ? 10 : 0,
           steer: Math.sin(elapsed * 1.5 + entry.slot.rank) * 0.14,
