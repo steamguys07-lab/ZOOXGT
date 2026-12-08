@@ -39,6 +39,8 @@ export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type DriveControlStyle = 'joystick' | 'arrows';
 
+export type CarCameraMode = 'chase' | 'hood';
+
 export type InfectionRole = 'survivor' | 'infected' | 'unknown';
 
 export interface InfectionSettings {
@@ -311,12 +313,12 @@ export interface CarConfig {
 
 export const DEFAULT_CAR_CONFIG: CarConfig = {
   modelId: 'hyperion_x',
-  bodyColor: '#EF4444',
-  paintFinish: 'gloss',
+  bodyColor: '#1E293B',
+  paintFinish: 'spectraflame',
   wheelId: 'racing',
   rimColor: '#FACC15',
   spoilerId: 'gt_wing',
-  decalId: 'stripes',
+  decalId: 'none',
   trailId: 'nitro_blue',
 };
 
@@ -1199,7 +1201,7 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
 export type CircuitWeather = 'sunny' | 'rain' | 'storm' | 'windy' | 'foggy';
 export type CircuitTimeOfDay = 'day' | 'sunset' | 'night';
-export type CircuitTrackId = 'classic' | 'ring' | 'candy';
+export type CircuitTrackId = 'classic' | 'ring' | 'candy' | 'rally';
 export type CarChaosRaceFormat = 'standard' | 'knockout';
 export type CarChaosKnockoutIntervalSec = 15 | 20 | 25 | 30;
 
@@ -1651,8 +1653,16 @@ export function getStarterCosmeticIds(): string[] {
   if (TEST_UNLOCK_ALL) {
     return getAllCosmeticIds();
   }
+  const defColorId = findColorIdByHex(DEFAULT_CAR_CONFIG.bodyColor);
   return getAllCosmeticEntries()
-    .filter((e) => e.price === 0 || e.id === DEFAULT_CAR_CONFIG.modelId)
+    .filter(
+      (e) =>
+        e.price === 0 ||
+        e.id === DEFAULT_CAR_CONFIG.modelId ||
+        e.id === `finish:${DEFAULT_CAR_CONFIG.paintFinish}` ||
+        e.id === `decal:${DEFAULT_CAR_CONFIG.decalId}` ||
+        (defColorId ? e.id === `color:${defColorId}` : false),
+    )
     .map((e) => e.id);
 }
 

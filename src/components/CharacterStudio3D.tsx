@@ -43,6 +43,8 @@ export const CharacterStudio3D: React.FC<CharacterStudio3DProps> = ({ skin }) =>
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<Scene | null>(null);
   const rigRef = useRef<BabylonAnimalRig | null>(null);
+  const rigPoolRef = useRef<Map<string, BabylonAnimalRig>>(new Map());
+  const skinTokenRef = useRef(0);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -208,7 +210,14 @@ export const CharacterStudio3D: React.FC<CharacterStudio3DProps> = ({ skin }) =>
       engine.stopRenderLoop();
       window.removeEventListener('resize', onResize);
       resizeObserver?.disconnect();
-      rigRef.current?.dispose();
+      for (const pooledRig of rigPoolRef.current.values()) {
+        if (!pooledRig.disposed) pooledRig.dispose();
+      }
+      rigPoolRef.current.clear();
+      if (rigRef.current && !rigRef.current.disposed) {
+        rigRef.current.dispose();
+      }
+      rigRef.current = null;
       shadowDisc.dispose();
       shadowMat.dispose();
       shadowTex.dispose();
@@ -223,18 +232,42 @@ export const CharacterStudio3D: React.FC<CharacterStudio3DProps> = ({ skin }) =>
 
   useEffect(() => {
     const scene = sceneRef.current;
-    if (!scene) return;
-    rigRef.current?.dispose();
-    const rig = buildBabylonAnimalRig(
-      scene,
-      skin,
-      skin.bodyColor || '#F97316',
-      null,
-      'studio_animal',
-      false,
-    );
-    rig.root.scaling.setAll(0.84);
+    if (!scene || scene.isDisposed) return;
+    const key = `${skin.characterId}_${skin.bodyColor || ''}`;
+    const token = ++skinTokenRef.current;
+
+    for (const [k, r] of rigPoolRef.current) {
+      if (k !== key && !r.disposed) {
+        r.root.setEnabled(false);
+      }
+    }
+
+    let rig = rigPoolRef.current.get(key);
+    if (!rig || rig.disposed) {
+      rig = buildBabylonAnimalRig(
+        scene,
+        skin,
+        skin.bodyColor || '#F97316',
+        null,
+        `studio_animal_${key}`,
+        false,
+      );
+      rig.root.scaling.setAll(0.84);
+      rigPoolRef.current.set(key, rig);
+    }
+
+    rig.root.setEnabled(true);
     rigRef.current = rig;
+    scene.render();
+
+    if (!rig.modelLoaded) {
+      const targetRig = rig;
+      void targetRig.readyPromise.then(() => {
+        if (token !== skinTokenRef.current || scene.isDisposed || targetRig.disposed) return;
+        targetRig.root.setEnabled(true);
+        scene.render();
+      });
+    }
   }, [skin.characterId, skin.bodyColor]);
 
   return (

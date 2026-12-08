@@ -36,8 +36,14 @@ import {
 import { SkinAvatar } from './components/SkinAvatar.tsx';
 import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
+import {
+  preloadAllAnimalAssets,
+  preloadAnimalGlb,
+} from './game/babylonAnimalCharacter.ts';
+import { prewarmCarEnvironmentFaces } from './game/carEnvironment.ts';
 import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
-import { detectRecommendedQuality } from './game/qualityDetect.ts';
+import { detectRecommendedQuality, isMobileDevice } from './game/qualityDetect.ts';
+import { prewarmGarageThumbnails } from './game/studioThumbnails.ts';
 import { useLandscapeLock } from './hooks/useLandscapeLock.ts';
 import { usePWAInstall } from './hooks/usePWAInstall.ts';
 import {
@@ -55,6 +61,7 @@ import {
 import {
   BATTLE_PASS_TIERS,
   BotDifficulty,
+  CarCameraMode,
   CarChaosKnockoutIntervalSec,
   CarChaosRaceFormat,
   CarConfig,
@@ -92,6 +99,7 @@ import {
 const CACHED_PROFILE_KEY = 'cc_cached_profile';
 const PENDING_SYNC_KEY = 'cc_pending_guest_sync';
 const CAR_CAM_SCALE_KEY = 'cc_car_cam_scale';
+const CAR_CAM_MODE_KEY = 'cc_car_cam_mode';
 const CAR_CAM_SCALE_VICINA_MIGRATION_KEY = 'cc_cam_vicina_v1';
 
 function loadCarCamScale(): number {
@@ -107,12 +115,20 @@ function loadCarCamScale(): number {
     }
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.round(Math.min(1.4, Math.max(0.8, parsed)) * 100) / 100;
+      return Math.round(Math.min(1.4, Math.max(0.65, parsed)) * 100) / 100;
     }
   } catch {
     // ignore
   }
   return 0.8;
+}
+
+function loadCarCamMode(): CarCameraMode {
+  try {
+    return localStorage.getItem(CAR_CAM_MODE_KEY) === 'hood' ? 'hood' : 'chase';
+  } catch {
+    return 'chase';
+  }
 }
 
 function markPendingGuestSync(pending: boolean): void {
@@ -154,12 +170,19 @@ function buildGuestRestorePayload(p: PlayerProfile): GuestRestorePayload {
 
 function ensureV3DefaultControls(): void {
   try {
-    if (localStorage.getItem('cc_defaults_v3') === '1') return;
-    localStorage.setItem('cc_quality', 'high');
-    localStorage.setItem('cc_drive_ctrl', 'arrows');
-    localStorage.setItem('cc_ctrl_scale', '1.6');
-    localStorage.setItem('cc_ctrl_layout', JSON.stringify(DEFAULT_CONTROL_LAYOUT));
-    localStorage.setItem('cc_defaults_v3', '1');
+    if (localStorage.getItem('cc_defaults_v3') !== '1') {
+      localStorage.setItem('cc_quality', detectRecommendedQuality());
+      localStorage.setItem('cc_drive_ctrl', 'arrows');
+      localStorage.setItem('cc_ctrl_scale', '1.6');
+      localStorage.setItem('cc_ctrl_layout', JSON.stringify(DEFAULT_CONTROL_LAYOUT));
+      localStorage.setItem('cc_defaults_v3', '1');
+    }
+    if (localStorage.getItem('cc_quality_mobile_v4') !== '1') {
+      localStorage.setItem('cc_quality_mobile_v4', '1');
+      if (isMobileDevice() && localStorage.getItem('cc_quality') === 'high') {
+        localStorage.setItem('cc_quality', detectRecommendedQuality());
+      }
+    }
   } catch {
     // ignore
   }
@@ -204,6 +227,22 @@ function loadCachedProfile(): PlayerProfile | null {
           equippedCar = { ...equippedCar, modelId: DEFAULT_CAR_CONFIG.modelId };
         }
         localStorage.setItem('cc_default_car_hyperion_v1', '1');
+      }
+      if (localStorage.getItem('cc_default_car_black_spectraflame_v1') !== '1') {
+        if (
+          !parsed.equippedCar ||
+          (equippedCar.bodyColor.toUpperCase() === '#EF4444' &&
+            equippedCar.paintFinish === 'gloss' &&
+            equippedCar.decalId === 'stripes')
+        ) {
+          equippedCar = {
+            ...equippedCar,
+            bodyColor: DEFAULT_CAR_CONFIG.bodyColor,
+            paintFinish: DEFAULT_CAR_CONFIG.paintFinish,
+            decalId: DEFAULT_CAR_CONFIG.decalId,
+          };
+        }
+        localStorage.setItem('cc_default_car_black_spectraflame_v1', '1');
       }
     } catch {
       // ignore storage errors
@@ -351,6 +390,7 @@ export default function App() {
   const [profile, setProfile] = useState<PlayerProfile | null>(() => loadCachedProfile());
   const [loadingProfile, setLoadingProfile] = useState<boolean>(() => !loadCachedProfile());
   const [homeSceneReady, setHomeSceneReady] = useState(false);
+  const [bootAssetsReady, setBootAssetsReady] = useState(false);
   const [bootOverlayMounted, setBootOverlayMounted] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [serverWaking, setServerWaking] = useState(false);
@@ -390,6 +430,7 @@ export default function App() {
   const [controlScale, setControlScale] = useState<number>(loadControlScale);
   const [controlLayout, setControlLayout] = useState<ControlLayout>(loadControlLayout);
   const [carCamScale, setCarCamScale] = useState<number>(loadCarCamScale);
+  const [carCamMode, setCarCamMode] = useState<CarCameraMode>(loadCarCamMode);
   const [showControlEditor, setShowControlEditor] = useState(false);
   const [soloTrack, setSoloTrack] = useState<CircuitTrackId>(() => getPreferredCircuitTrack());
   const [soloWithBots, setSoloWithBots] = useState(true);
@@ -416,6 +457,12 @@ export default function App() {
   const matchDropKickTimerRef = useRef<number | null>(null);
   const knownIncomingReqIdsRef = useRef<Set<string> | null>(null);
   const knownFriendIdsRef = useRef<Set<string> | null>(null);
+  const skinSaveSeqRef = useRef(0);
+  const skinSaveInFlightRef = useRef(false);
+  const queuedSkinSaveRef = useRef<{ skin: CharacterSkin; seq: number } | null>(null);
+  const carSaveSeqRef = useRef(0);
+  const carSaveInFlightRef = useRef(false);
+  const queuedCarSaveRef = useRef<{ car: CarConfig; seq: number } | null>(null);
 
   const commitProfile = (updater: (prev: PlayerProfile | null) => PlayerProfile | null) => {
     setProfile((prev) => {
@@ -464,7 +511,24 @@ export default function App() {
   }, [screen]);
 
   useEffect(() => {
-    if (profile) saveCachedProfile(profile);
+    let alive = true;
+    prewarmCarEnvironmentFaces();
+    void Promise.race([
+      preloadAllAnimalAssets(),
+      new Promise<void>((res) => window.setTimeout(res, 1400)),
+    ]).then(() => {
+      if (alive) setBootAssetsReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (profile) {
+      saveCachedProfile(profile);
+      void preloadAnimalGlb(profile.equippedSkin?.characterId || 'fox');
+    }
   }, [profile]);
 
   // Flush cached profile synchronously on app close / background / Android WebView lifecycle changes
@@ -852,6 +916,9 @@ export default function App() {
       },
       onMatchStarted: (snap) => {
         if (screenRef.current !== 'playing') {
+          if (profileRef.current?.equippedSkin?.characterId) {
+            void preloadAnimalGlb(profileRef.current.equippedSkin.characterId);
+          }
           setRewards(null);
           setMatchInitialSnap(snap);
           setScreen('playing');
@@ -970,64 +1037,93 @@ export default function App() {
   };
 
   const handleUpdateSkin = async (skin: CharacterSkin) => {
+    const def = getAnimalDef(skin.characterId);
+    const normalizedSkin: CharacterSkin = { characterId: def.id, bodyColor: def.accentColor };
+    const seq = ++skinSaveSeqRef.current;
+
+    commitProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            avatarColor: normalizedSkin.bodyColor,
+            equippedSkin: normalizedSkin,
+          }
+        : prev,
+    );
+
     const current = profileRef.current;
     if (current?.id.startsWith('local_')) {
-      const def = getAnimalDef(skin.characterId);
       markPendingGuestSync(true);
-      commitProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              avatarColor: def.accentColor,
-              equippedSkin: { characterId: def.id, bodyColor: def.accentColor },
-            }
-          : prev,
-      );
       return;
     }
+
+    queuedSkinSaveRef.current = { skin: normalizedSkin, seq };
+    if (skinSaveInFlightRef.current) return;
+
+    skinSaveInFlightRef.current = true;
     try {
-      const res = await api.updateSkin(skin);
-      commitProfile(() => res.profile);
-      syncServerSessionProfile();
-    } catch (err) {
-      if (err instanceof ApiNetworkError && profileRef.current) {
-        const def = getAnimalDef(skin.characterId);
-        markPendingGuestSync(true);
-        commitProfile((prev) =>
-          prev
-            ? {
-                ...prev,
-                avatarColor: def.accentColor,
-                equippedSkin: { characterId: def.id, bodyColor: def.accentColor },
-              }
-            : prev,
-        );
-        return;
+      while (queuedSkinSaveRef.current) {
+        const job = queuedSkinSaveRef.current;
+        queuedSkinSaveRef.current = null;
+        try {
+          const res = await api.updateSkin(job.skin);
+          if (job.seq === skinSaveSeqRef.current) {
+            commitProfile(() => res.profile);
+            syncServerSessionProfile();
+          }
+        } catch (err) {
+          if (err instanceof ApiNetworkError && profileRef.current) {
+            markPendingGuestSync(true);
+            return;
+          }
+          if (job.seq === skinSaveSeqRef.current) {
+            throw err;
+          }
+        }
       }
-      throw err;
+    } finally {
+      skinSaveInFlightRef.current = false;
     }
   };
 
   const handleUpdateCar = async (car: CarConfig) => {
+    const normalized = normalizeCarConfig(car);
+    const seq = ++carSaveSeqRef.current;
+
+    commitProfile((prev) => (prev ? { ...prev, equippedCar: normalized } : prev));
+
     const current = profileRef.current;
     if (current?.id.startsWith('local_')) {
-      const normalized = normalizeCarConfig(car);
       markPendingGuestSync(true);
-      commitProfile((prev) => (prev ? { ...prev, equippedCar: normalized } : prev));
       return;
     }
+
+    queuedCarSaveRef.current = { car: normalized, seq };
+    if (carSaveInFlightRef.current) return;
+
+    carSaveInFlightRef.current = true;
     try {
-      const res = await api.updateCar(car);
-      commitProfile(() => res.profile);
-      syncServerSessionProfile();
-    } catch (err) {
-      if (err instanceof ApiNetworkError && profileRef.current) {
-        const normalized = normalizeCarConfig(car);
-        markPendingGuestSync(true);
-        commitProfile((prev) => (prev ? { ...prev, equippedCar: normalized } : prev));
-        return;
+      while (queuedCarSaveRef.current) {
+        const job = queuedCarSaveRef.current;
+        queuedCarSaveRef.current = null;
+        try {
+          const res = await api.updateCar(job.car);
+          if (job.seq === carSaveSeqRef.current) {
+            commitProfile(() => res.profile);
+            syncServerSessionProfile();
+          }
+        } catch (err) {
+          if (err instanceof ApiNetworkError && profileRef.current) {
+            markPendingGuestSync(true);
+            return;
+          }
+          if (job.seq === carSaveSeqRef.current) {
+            throw err;
+          }
+        }
       }
-      throw err;
+    } finally {
+      carSaveInFlightRef.current = false;
     }
   };
 
@@ -1155,6 +1251,9 @@ export default function App() {
     knockoutIntervalSec: CarChaosKnockoutIntervalSec = soloKnockoutInterval,
   ) => {
     soundEngine.unlock();
+    if (profileRef.current?.equippedSkin?.characterId) {
+      void preloadAnimalGlb(profileRef.current.equippedSkin.characterId);
+    }
     setRewards(null);
     setTrainingConfig({
       worldId,
@@ -1231,10 +1330,22 @@ export default function App() {
   };
 
   const handleCarCamScaleChange = (next: number) => {
-    const clamped = Math.round(Math.min(1.4, Math.max(0.8, next)) * 100) / 100;
+    const clamped = Math.round(Math.min(1.4, Math.max(0.65, next)) * 100) / 100;
     setCarCamScale(clamped);
+    setCarCamMode('chase');
     try {
       localStorage.setItem(CAR_CAM_SCALE_KEY, String(clamped));
+      localStorage.setItem(CAR_CAM_MODE_KEY, 'chase');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCarCamModeChange = (mode: CarCameraMode) => {
+    const normalized: CarCameraMode = mode === 'hood' ? 'hood' : 'chase';
+    setCarCamMode(normalized);
+    try {
+      localStorage.setItem(CAR_CAM_MODE_KEY, normalized);
     } catch {
       // ignore
     }
@@ -1247,7 +1358,22 @@ export default function App() {
     showToast('Posizione comandi salvata!');
   };
 
-  const bootReady = !loadingProfile && Boolean(profile) && (screen !== 'home' || homeSceneReady);
+  const bootReady =
+    !loadingProfile &&
+    Boolean(profile) &&
+    bootAssetsReady &&
+    (screen !== 'home' || homeSceneReady);
+
+  useEffect(() => {
+    if (!bootReady || screen !== 'home' || !profile) return;
+    const t = window.setTimeout(() => {
+      prewarmGarageThumbnails(
+        profile.equippedSkin?.characterId,
+        profile.equippedCar?.modelId,
+      );
+    }, 280);
+    return () => window.clearTimeout(t);
+  }, [bootReady, screen, profile?.id]);
 
   useEffect(() => {
     if (!bootReady || !bootOverlayMounted) return;
@@ -1515,6 +1641,7 @@ export default function App() {
           controlScale={controlScale}
           driveControl={driveControl}
           carCamScale={carCamScale}
+          carCamMode={carCamMode}
           onQualityChange={(q) => {
             setQuality(q);
             localStorage.setItem('cc_quality', q);
@@ -1522,6 +1649,7 @@ export default function App() {
           onControlScaleChange={handleScaleChange}
           onDriveControlChange={handleDriveControlChange}
           onCarCamScaleChange={handleCarCamScaleChange}
+          onCarCamModeChange={handleCarCamModeChange}
           onOpenControlEditor={() => setShowControlEditor(true)}
           onBack={() => setScreen('home')}
         />
@@ -1567,6 +1695,7 @@ export default function App() {
           controlLayout={controlLayout}
           driveControl={driveControl}
           carCamScale={carCamScale}
+          carCamMode={carCamMode}
           initialSnapshot={matchInitialSnap}
           subscribeSnapshot={subscribeMatchSnapshot}
           onMatchSceneReady={handleMatchSceneReady}
@@ -1580,6 +1709,7 @@ export default function App() {
           onControlScaleChange={handleScaleChange}
           onDriveControlChange={handleDriveControlChange}
           onCarCamScaleChange={handleCarCamScaleChange}
+          onCarCamModeChange={handleCarCamModeChange}
           onOpenControlEditor={() => setShowControlEditor(true)}
           onSendInput={handleSendMatchInput}
           getNetworkRttMs={getNetworkRttMs}

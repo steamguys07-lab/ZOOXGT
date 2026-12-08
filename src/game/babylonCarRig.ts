@@ -48,6 +48,7 @@ export interface BuildCarRigOptions {
   disableOutlines?: boolean;
   lowDetail?: boolean;
   simplifyPbr?: boolean;
+  skipDriverBuild?: boolean;
 }
 
 export interface BabylonCarRig {
@@ -79,6 +80,8 @@ export interface BabylonCarRig {
   disposed: boolean;
   /** 0 = full detail, 1 = no small parts, 2 = far away (no driver animation). */
   setLodLevel: (level: 0 | 1 | 2) => void;
+  updateConfigInPlace: (rawConfig: Partial<CarConfig>) => boolean;
+  attachDriverRig: (driver: BabylonAnimalRig | null, skin?: CharacterSkin) => void;
   updateState: (params: {
     speed: number;
     steer: number;
@@ -494,19 +497,23 @@ function decalTexture(
   );
 }
 
-function createPaintMat(
+function applyPaintMatProperties(
+  mat: PBRMaterial,
   scene: Scene,
-  name: string,
   hex: string,
   finish: CarPaintFinish,
-  _textures: DynamicTexture[],
   low = false,
   simplifyPbr = false,
-): PBRMaterial {
-  const mat = new PBRMaterial(name, scene);
+): void {
   mat.reflectionTexture = getCarEnvironment(scene);
   mat.environmentIntensity = 0.75;
   mat.specularIntensity = 1;
+  mat.albedoTexture = null;
+  mat.emissiveColor = Color3.Black();
+  mat.clearCoat.isEnabled = false;
+  mat.clearCoat.isTintEnabled = false;
+  mat.iridescence.isEnabled = false;
+
   const baseColor = Color3.FromHexString(hex);
   const finishTex = finishTexture(scene, hex, finish, low);
 
@@ -631,7 +638,19 @@ function createPaintMat(
       clear(1, 0.04);
       break;
   }
+}
 
+function createPaintMat(
+  scene: Scene,
+  name: string,
+  hex: string,
+  finish: CarPaintFinish,
+  _textures: DynamicTexture[],
+  low = false,
+  simplifyPbr = false,
+): PBRMaterial {
+  const mat = new PBRMaterial(name, scene);
+  applyPaintMatProperties(mat, scene, hex, finish, low, simplifyPbr);
   return mat;
 }
 
@@ -828,43 +847,27 @@ export function buildBabylonCarRig(
     glow: futureGlowMat,
   };
 
+  let currentConfig = config;
+  let lodLevel: 0 | 1 | 2 = 0;
+
+  const removeFromArray = <T>(arr: T[], items: readonly T[]) => {
+    if (items.length === 0) return;
+    const drop = new Set<T>(items);
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (drop.has(arr[i])) arr.splice(i, 1);
+    }
+  };
+
   /* ---------------- Body geometry (merged per material) ---------------- */
   const batch = new GeoBatch();
-  const built: CarBuildResult = buildCarGeometry(config.modelId, batch, m, lowDetail);
-  fillSpoiler(batch, config.spoilerId, m.spoilerY, m.spoilerZ, lowDetail);
+  const built: CarBuildResult = buildCarGeometry(currentConfig.modelId, batch, m, lowDetail);
 
   // Police livery: white door panels hugging the shell
-  if (config.modelId === 'police') {
+  if (currentConfig.modelId === 'police') {
     const panel = { z0: -0.62, z1: 0.42, a0: -0.5, a1: 0.62 };
     batch.add('sec', decalPatch(built.body, panel, 0.004, lowDetail));
     batch.add('sec', decalPatch(built.body, { ...panel, a0: Math.PI - panel.a1, a1: Math.PI - panel.a0 }, 0.004, lowDetail));
     batch.add('sec', decalPatch(built.body, { z0: -1.35, z1: -1.0, a0: Math.PI / 2 - 0.45, a1: Math.PI / 2 + 0.45 }, 0.004, lowDetail));
-  }
-
-  if (config.decalId !== 'none') {
-    const mkMat = (variant: DecalVariant, key: string) => {
-      const tex = decalTexture(scene, config.decalId, config.bodyColor, variant, lowDetail);
-      if (!tex) return;
-      const dm = new StandardMaterial(`${uid}_${key}_m`, scene);
-      dm.diffuseTexture = tex;
-      dm.useAlphaFromDiffuseTexture = true;
-      dm.specularColor = new Color3(0.35, 0.35, 0.35);
-      dm.backFaceCulling = false;
-      dm.zOffset = -6;
-      mats.push(dm);
-      bodyMats[key] = dm;
-    };
-    const split = true;
-    mkMat('top', 'decal');
-    if (split) {
-      mkMat('doorR', 'decalR');
-      mkMat('doorL', 'decalL');
-    }
-    batch.add('decal', decalPatch(built.body, built.hood, 0.008, lowDetail));
-    batch.add('decal', decalPatch(built.body, built.deck, 0.008, lowDetail));
-    const d = built.door;
-    batch.add(split ? 'decalR' : 'decal', decalPatch(built.body, d, 0.008, lowDetail));
-    batch.add(split ? 'decalL' : 'decal', decalPatch(built.body, { ...d, a0: Math.PI - d.a1, a1: Math.PI - d.a0 }, 0.008, lowDetail));
   }
 
   const body = batch.build(scene, uid, extrasHolder, (k) => bodyMats[k]);
@@ -876,6 +879,93 @@ export function buildBabylonCarRig(
     if (/_glass/.test(k)) mesh.alphaIndex = 10;
   }
   detailMeshes.push(...body.detailMeshes);
+
+  /* ---------------- Swappable Spoiler ---------------- */
+  const spoilerHolder = new TransformNode(`${uid}_spoiler_grp`, scene);
+  spoilerHolder.parent = extrasHolder;
+  let spoilerMeshes: Mesh[] = [];
+  let spoilerDetailMeshes: (Mesh | InstancedMesh)[] = [];
+  let spoilerVersion = 0;
+
+  const rebuildSpoiler = (cfg: CarConfig) => {
+    for (const sm of spoilerMeshes) {
+      if (!sm.isDisposed()) sm.dispose();
+    }
+    removeFromArray(meshes, spoilerMeshes);
+    removeFromArray(detailMeshes, spoilerDetailMeshes);
+    spoilerMeshes = [];
+    spoilerDetailMeshes = [];
+
+    if (cfg.spoilerId === 'none') return;
+    spoilerVersion += 1;
+    const sBatch = new GeoBatch();
+    fillSpoiler(sBatch, cfg.spoilerId, m.spoilerY, m.spoilerZ, lowDetail);
+    const builtSpoiler = sBatch.build(scene, `${uid}_sp${spoilerVersion}`, spoilerHolder, (k) => bodyMats[k]);
+    for (const mesh of builtSpoiler.meshes) {
+      meshes.push(mesh);
+      spoilerMeshes.push(mesh);
+      if (shadowGen) shadowGen.addShadowCaster(mesh, false);
+    }
+    for (const dm of builtSpoiler.detailMeshes) {
+      dm.setEnabled(lodLevel === 0);
+      detailMeshes.push(dm);
+      spoilerDetailMeshes.push(dm);
+    }
+  };
+  rebuildSpoiler(currentConfig);
+
+  /* ---------------- Swappable Decals ---------------- */
+  const decalHolder = new TransformNode(`${uid}_decal_grp`, scene);
+  decalHolder.parent = extrasHolder;
+  let decalMeshes: Mesh[] = [];
+  let decalOwnMats: { mat: StandardMaterial; variant: DecalVariant }[] = [];
+  let decalVersion = 0;
+
+  const rebuildDecals = (cfg: CarConfig) => {
+    for (const dmMesh of decalMeshes) {
+      if (!dmMesh.isDisposed()) dmMesh.dispose();
+    }
+    for (const entry of decalOwnMats) {
+      entry.mat.dispose();
+    }
+    removeFromArray(meshes, decalMeshes);
+    removeFromArray(mats, decalOwnMats.map((e) => e.mat));
+    decalMeshes = [];
+    decalOwnMats = [];
+
+    if (cfg.decalId === 'none') return;
+    decalVersion += 1;
+    const dBatch = new GeoBatch();
+    const dMats: Record<string, Material> = {};
+    const mkMat = (variant: DecalVariant, key: string) => {
+      const tex = decalTexture(scene, cfg.decalId, cfg.bodyColor, variant, lowDetail);
+      if (!tex) return;
+      const dm = new StandardMaterial(`${uid}_${key}_v${decalVersion}_m`, scene);
+      dm.diffuseTexture = tex;
+      dm.useAlphaFromDiffuseTexture = true;
+      dm.specularColor = new Color3(0.35, 0.35, 0.35);
+      dm.backFaceCulling = false;
+      dm.zOffset = -6;
+      mats.push(dm);
+      decalOwnMats.push({ mat: dm, variant });
+      dMats[key] = dm;
+    };
+    mkMat('top', 'decal');
+    mkMat('doorR', 'decalR');
+    mkMat('doorL', 'decalL');
+    dBatch.add('decal', decalPatch(built.body, built.hood, 0.008, lowDetail));
+    dBatch.add('decal', decalPatch(built.body, built.deck, 0.008, lowDetail));
+    const d = built.door;
+    dBatch.add('decalR', decalPatch(built.body, d, 0.008, lowDetail));
+    dBatch.add('decalL', decalPatch(built.body, { ...d, a0: Math.PI - d.a1, a1: Math.PI - d.a0 }, 0.008, lowDetail));
+
+    const builtDecal = dBatch.build(scene, `${uid}_dc${decalVersion}`, decalHolder, (k) => dMats[k]);
+    for (const mesh of builtDecal.meshes) {
+      meshes.push(mesh);
+      decalMeshes.push(mesh);
+    }
+  };
+  rebuildDecals(currentConfig);
 
   /* ---------------- Cockpit steering wheel (animated) ---------------- */
   const steerPivot = new TransformNode(`${uid}_sw_piv`, scene);
@@ -929,19 +1019,24 @@ export function buildBabylonCarRig(
   }
 
   /* ---------------- Driver ---------------- */
-  const driverRig = buildBabylonAnimalRig(
-    scene,
-    driverSkin,
-    driverSkin.bodyColor || '#F97316',
-    lowDetail ? null : (shadowGen ?? null),
-    `${uid}_driver`,
-    false,
-    false,
-  );
-  driverRig.root.parent = extrasHolder;
-  driverRig.root.position.set(0, m.seatY, m.seatZ + 0.02);
-  driverRig.root.scaling.setAll(m.driverScale);
-  driverRig.teamRing.isVisible = false;
+  let ownsDriverRig = !options?.skipDriverBuild;
+  let driverRig: BabylonAnimalRig | null = ownsDriverRig
+    ? buildBabylonAnimalRig(
+        scene,
+        driverSkin,
+        driverSkin.bodyColor || '#F97316',
+        lowDetail ? null : (shadowGen ?? null),
+        `${uid}_driver`,
+        false,
+        false,
+      )
+    : null;
+  if (driverRig) {
+    driverRig.root.parent = extrasHolder;
+    driverRig.root.position.set(0, m.seatY, m.seatZ + 0.02);
+    driverRig.root.scaling.setAll(m.driverScale);
+    driverRig.teamRing.isVisible = false;
+  }
 
   /* ---------------- Wheels or Hover Thruster Pods ---------------- */
   const wheelCoords: { x: number; y: number; z: number; isFront: boolean; isLeft: boolean }[] = [
@@ -951,115 +1046,173 @@ export function buildBabylonCarRig(
     { x: -m.trackHalfX, y: m.wheelRadius, z: m.wheelBaseRearZ, isFront: false, isLeft: false },
   ];
 
-  const wheelMasters: Mesh[] = [];
-  const caliperMasters: Mesh[] = [];
   const wheelHubs: Vector3[] = [];
+  let wheelGroupNodes: TransformNode[] = [];
+  let wheelOwnMeshes: Mesh[] = [];
+  let wheelOwnInstances: InstancedMesh[] = [];
+  let wheelOwnDetailMeshes: (Mesh | InstancedMesh)[] = [];
+  let wheelVersion = 0;
 
-  if (isHover) {
-    // Sleek angled antigravity repulsor pods instead of rolling tyres
-    const podHousing = MeshBuilder.CreateCylinder(
-      `${uid}_hp_house`,
-      { height: 0.14, diameterTop: m.wheelRadius * 1.65, diameterBottom: m.wheelRadius * 1.4, tessellation: lowDetail ? 12 : 20 },
-      scene,
-    );
-    podHousing.material = darkMat;
-    const podRing = MeshBuilder.CreateTorus(
-      `${uid}_hp_ring`,
-      { diameter: m.wheelRadius * 1.48, thickness: 0.045, tessellation: lowDetail ? 12 : 20 },
-      scene,
-    );
-    podRing.position.y = -0.055;
-    podRing.material = accentGlowMat;
-    const podCore = MeshBuilder.CreateCylinder(
-      `${uid}_hp_core`,
-      { height: 0.05, diameter: m.wheelRadius * 1.15, tessellation: lowDetail ? 10 : 16 },
-      scene,
-    );
-    podCore.position.y = -0.06;
-    podCore.material = chromeMat;
-    meshes.push(podHousing, podRing, podCore);
-    if (shadowGen) shadowGen.addShadowCaster(podHousing, false);
+  const rebuildWheels = (cfg: CarConfig) => {
+    for (const inst of wheelOwnInstances) {
+      if (!inst.isDisposed()) inst.dispose();
+    }
+    for (const msh of wheelOwnMeshes) {
+      if (!msh.isDisposed()) msh.dispose();
+    }
+    for (const node of wheelGroupNodes) {
+      if (!node.isDisposed()) node.dispose(false, false);
+    }
+    removeFromArray(instances, wheelOwnInstances);
+    removeFromArray(meshes, wheelOwnMeshes);
+    removeFromArray(detailMeshes, wheelOwnDetailMeshes);
+    wheelOwnInstances = [];
+    wheelOwnMeshes = [];
+    wheelOwnDetailMeshes = [];
+    wheelGroupNodes = [];
+    wheelSpins.length = 0;
+    wheelSteers.length = 0;
+    wheelHubs.length = 0;
+    wheelVersion += 1;
+    const wTag = `${uid}_wv${wheelVersion}`;
 
-    wheelCoords.forEach((wc, wi) => {
-      const steer = new TransformNode(`${uid}_wsteer_${wi}`, scene);
-      steer.position.set(wc.x * 0.92, wc.y * 0.72, wc.z);
-      steer.rotation.z = wc.isLeft ? -0.26 : 0.26;
-      steer.parent = wheelHolder;
-      if (wc.isFront) wheelSteers.push(steer);
+    if (isHover) {
+      // Sleek angled antigravity repulsor pods instead of rolling tyres
+      const podHousing = MeshBuilder.CreateCylinder(
+        `${wTag}_hp_house`,
+        { height: 0.14, diameterTop: m.wheelRadius * 1.65, diameterBottom: m.wheelRadius * 1.4, tessellation: lowDetail ? 12 : 20 },
+        scene,
+      );
+      podHousing.material = darkMat;
+      const podRing = MeshBuilder.CreateTorus(
+        `${wTag}_hp_ring`,
+        { diameter: m.wheelRadius * 1.48, thickness: 0.045, tessellation: lowDetail ? 12 : 20 },
+        scene,
+      );
+      podRing.position.y = -0.055;
+      podRing.material = accentGlowMat;
+      const podCore = MeshBuilder.CreateCylinder(
+        `${wTag}_hp_core`,
+        { height: 0.05, diameter: m.wheelRadius * 1.15, tessellation: lowDetail ? 10 : 16 },
+        scene,
+      );
+      podCore.position.y = -0.06;
+      podCore.material = chromeMat;
+      meshes.push(podHousing, podRing, podCore);
+      wheelOwnMeshes.push(podHousing, podRing, podCore);
+      if (shadowGen) shadowGen.addShadowCaster(podHousing, false);
 
-      const spin = new TransformNode(`${uid}_wspin_${wi}`, scene);
-      spin.parent = steer;
-      wheelSpins.push({ node: spin, isFront: wc.isFront, radius: m.wheelRadius });
-      wheelHubs.push(new Vector3(wc.x, wc.y, wc.z));
+      wheelCoords.forEach((wc, wi) => {
+        const steer = new TransformNode(`${wTag}_wsteer_${wi}`, scene);
+        steer.position.set(wc.x * 0.92, wc.y * 0.72, wc.z);
+        steer.rotation.z = wc.isLeft ? -0.26 : 0.26;
+        steer.parent = wheelHolder;
+        wheelGroupNodes.push(steer);
+        if (wc.isFront) wheelSteers.push(steer);
 
-      if (wi === 0) {
-        podHousing.parent = steer;
-        podRing.parent = steer;
-        podCore.parent = spin;
-      } else {
-        const ih = podHousing.createInstance(`${uid}_hp_house_i${wi}`);
-        const ir = podRing.createInstance(`${uid}_hp_ring_i${wi}`);
-        const ic = podCore.createInstance(`${uid}_hp_core_i${wi}`);
-        ih.parent = steer;
-        ir.parent = steer;
-        ic.parent = spin;
-        instances.push(ih, ir, ic);
-        if (shadowGen) shadowGen.addShadowCaster(ih, false);
-      }
-    });
-  } else {
-    const spinBatch = new GeoBatch();
-    const statBatch = new GeoBatch();
-    fillWheel(config.wheelId, m.wheelRadius, m.wheelWidth, lowDetail, spinBatch, statBatch);
+        const spin = new TransformNode(`${wTag}_wspin_${wi}`, scene);
+        spin.parent = steer;
+        wheelGroupNodes.push(spin);
+        wheelSpins.push({ node: spin, isFront: wc.isFront, radius: m.wheelRadius });
+        wheelHubs.push(new Vector3(wc.x, wc.y, wc.z));
 
-    wheelCoords.forEach((wc, wi) => {
-      const steer = new TransformNode(`${uid}_wsteer_${wi}`, scene);
-      steer.position.set(wc.x, wc.y, wc.z);
-      steer.parent = wheelHolder;
-      if (wc.isFront) wheelSteers.push(steer);
-
-      const spin = new TransformNode(`${uid}_wspin_${wi}`, scene);
-      spin.parent = steer;
-      wheelSpins.push({ node: spin, isFront: wc.isFront, radius: m.wheelRadius });
-
-      const flip = new TransformNode(`${uid}_wflip_${wi}`, scene);
-      flip.parent = spin;
-      flip.rotation.y = wc.isLeft ? 0 : Math.PI;
-      const sflip = new TransformNode(`${uid}_wsflip_${wi}`, scene);
-      sflip.parent = steer;
-      sflip.rotation.y = wc.isLeft ? 0 : Math.PI;
-
-      wheelHubs.push(new Vector3(wc.x, wc.y, wc.z));
-
-      if (wi === 0) {
-        const sp = spinBatch.build(scene, `${uid}_wh`, flip, (k) => bodyMats[k]);
-        wheelMasters.push(...sp.meshes);
-        meshes.push(...sp.meshes);
-        detailMeshes.push(...sp.detailMeshes);
-        if (shadowGen) {
-          for (const wm of wheelMasters) shadowGen.addShadowCaster(wm, false);
+        if (wi === 0) {
+          podHousing.parent = steer;
+          podRing.parent = steer;
+          podCore.parent = spin;
+        } else {
+          const ih = podHousing.createInstance(`${wTag}_hp_house_i${wi}`);
+          const ir = podRing.createInstance(`${wTag}_hp_ring_i${wi}`);
+          const ic = podCore.createInstance(`${wTag}_hp_core_i${wi}`);
+          ih.parent = steer;
+          ir.parent = steer;
+          ic.parent = spin;
+          instances.push(ih, ir, ic);
+          wheelOwnInstances.push(ih, ir, ic);
+          if (shadowGen) shadowGen.addShadowCaster(ih, false);
         }
-        const st = statBatch.build(scene, `${uid}_whs`, sflip, (k) => bodyMats[k]);
-        caliperMasters.push(...st.meshes);
-        meshes.push(...st.meshes);
-        detailMeshes.push(...st.detailMeshes);
-      } else {
-        for (const master of wheelMasters) {
-          const inst = master.createInstance(`${master.name}_i${wi}`);
-          inst.parent = flip;
-          instances.push(inst);
-          if (shadowGen) shadowGen.addShadowCaster(inst, false);
-          if (master.name.endsWith('_d')) detailMeshes.push(inst);
+      });
+    } else {
+      const wheelMasters: Mesh[] = [];
+      const caliperMasters: Mesh[] = [];
+      const spinBatch = new GeoBatch();
+      const statBatch = new GeoBatch();
+      fillWheel(cfg.wheelId, m.wheelRadius, m.wheelWidth, lowDetail, spinBatch, statBatch);
+
+      wheelCoords.forEach((wc, wi) => {
+        const steer = new TransformNode(`${wTag}_wsteer_${wi}`, scene);
+        steer.position.set(wc.x, wc.y, wc.z);
+        steer.parent = wheelHolder;
+        wheelGroupNodes.push(steer);
+        if (wc.isFront) wheelSteers.push(steer);
+
+        const spin = new TransformNode(`${wTag}_wspin_${wi}`, scene);
+        spin.parent = steer;
+        wheelGroupNodes.push(spin);
+        wheelSpins.push({ node: spin, isFront: wc.isFront, radius: m.wheelRadius });
+
+        const flip = new TransformNode(`${wTag}_wflip_${wi}`, scene);
+        flip.parent = spin;
+        flip.rotation.y = wc.isLeft ? 0 : Math.PI;
+        wheelGroupNodes.push(flip);
+        const sflip = new TransformNode(`${wTag}_wsflip_${wi}`, scene);
+        sflip.parent = steer;
+        sflip.rotation.y = wc.isLeft ? 0 : Math.PI;
+        wheelGroupNodes.push(sflip);
+
+        wheelHubs.push(new Vector3(wc.x, wc.y, wc.z));
+
+        if (wi === 0) {
+          const sp = spinBatch.build(scene, `${wTag}_wh`, flip, (k) => bodyMats[k]);
+          wheelMasters.push(...sp.meshes);
+          meshes.push(...sp.meshes);
+          wheelOwnMeshes.push(...sp.meshes);
+          for (const dm of sp.detailMeshes) {
+            dm.setEnabled(lodLevel === 0);
+            detailMeshes.push(dm);
+            wheelOwnDetailMeshes.push(dm);
+          }
+          if (shadowGen) {
+            for (const wm of wheelMasters) shadowGen.addShadowCaster(wm, false);
+          }
+          const st = statBatch.build(scene, `${wTag}_whs`, sflip, (k) => bodyMats[k]);
+          caliperMasters.push(...st.meshes);
+          meshes.push(...st.meshes);
+          wheelOwnMeshes.push(...st.meshes);
+          for (const dm of st.detailMeshes) {
+            dm.setEnabled(lodLevel === 0);
+            detailMeshes.push(dm);
+            wheelOwnDetailMeshes.push(dm);
+          }
+        } else {
+          for (const master of wheelMasters) {
+            const inst = master.createInstance(`${master.name}_i${wi}`);
+            inst.parent = flip;
+            instances.push(inst);
+            wheelOwnInstances.push(inst);
+            if (shadowGen) shadowGen.addShadowCaster(inst, false);
+            if (master.name.endsWith('_d')) {
+              inst.setEnabled(lodLevel === 0);
+              detailMeshes.push(inst);
+              wheelOwnDetailMeshes.push(inst);
+            }
+          }
+          for (const master of caliperMasters) {
+            const inst = master.createInstance(`${master.name}_i${wi}`);
+            inst.parent = sflip;
+            instances.push(inst);
+            wheelOwnInstances.push(inst);
+            if (master.name.endsWith('_d')) {
+              inst.setEnabled(lodLevel === 0);
+              detailMeshes.push(inst);
+              wheelOwnDetailMeshes.push(inst);
+            }
+          }
         }
-        for (const master of caliperMasters) {
-          const inst = master.createInstance(`${master.name}_i${wi}`);
-          inst.parent = sflip;
-          instances.push(inst);
-          if (master.name.endsWith('_d')) detailMeshes.push(inst);
-        }
-      }
-    });
-  }
+      });
+    }
+  };
+  rebuildWheels(currentConfig);
 
   /* ---------------- Suspension arms (open-wheel cars) ---------------- */
   const armMeshes: { mesh: Mesh | InstancedMesh; hub: Vector3; anchor: Vector3 }[] = [];
@@ -1098,63 +1251,88 @@ export function buildBabylonCarRig(
   }
 
   /* ---------------- Special finish effects ---------------- */
-  if (
-    !lowDetail &&
-    (config.paintFinish === 'pearlescent' ||
-      config.paintFinish === 'galaxy' ||
-      config.paintFinish === 'neon_carbon' ||
-      config.paintFinish === 'chrome' ||
-      config.paintFinish === 'prism_holo' ||
-      config.paintFinish === 'plasma_wave' ||
-      config.paintFinish === 'magma_core' ||
-      config.paintFinish === 'toxic_circuit' ||
-      config.paintFinish === 'gold_marble')
-  ) {
-    const glowHex =
-      config.paintFinish === 'galaxy'
-        ? '#A855F7'
-        : config.paintFinish === 'pearlescent'
-          ? '#F472B6'
-          : config.paintFinish === 'chrome'
-            ? '#E2E8F0'
-            : config.paintFinish === 'plasma_wave' || config.paintFinish === 'prism_holo'
-              ? '#38BDF8'
-              : config.paintFinish === 'toxic_circuit'
-                ? '#00F5A0'
-                : config.paintFinish === 'magma_core'
-                  ? '#F97316'
-                  : config.paintFinish === 'gold_marble'
-                    ? '#FACC15'
-                    : config.bodyColor;
+  const paintFxHolder = new TransformNode(`${uid}_pfx_grp`, scene);
+  paintFxHolder.parent = extrasHolder;
+  let paintFxMeshes: Mesh[] = [];
+  let paintFxMats: StandardMaterial[] = [];
+  let paintFxVersion = 0;
 
-    const fxMat = new StandardMaterial(`${uid}_pfx_m`, scene);
+  const rebuildPaintFx = (cfg: CarConfig) => {
+    for (const pm of paintFxMeshes) {
+      if (!pm.isDisposed()) pm.dispose();
+    }
+    for (const mt of paintFxMats) mt.dispose();
+    removeFromArray(meshes, paintFxMeshes);
+    removeFromArray(mats, paintFxMats);
+    paintFxMeshes = [];
+    paintFxMats = [];
+    paintEffectOrbs.length = 0;
+
+    if (
+      lowDetail ||
+      !(
+        cfg.paintFinish === 'pearlescent' ||
+        cfg.paintFinish === 'galaxy' ||
+        cfg.paintFinish === 'neon_carbon' ||
+        cfg.paintFinish === 'chrome' ||
+        cfg.paintFinish === 'prism_holo' ||
+        cfg.paintFinish === 'plasma_wave' ||
+        cfg.paintFinish === 'magma_core' ||
+        cfg.paintFinish === 'toxic_circuit' ||
+        cfg.paintFinish === 'gold_marble'
+      )
+    ) {
+      return;
+    }
+
+    paintFxVersion += 1;
+    const glowHex =
+      cfg.paintFinish === 'galaxy'
+        ? '#A855F7'
+        : cfg.paintFinish === 'pearlescent'
+          ? '#F472B6'
+          : cfg.paintFinish === 'chrome'
+            ? '#E2E8F0'
+            : cfg.paintFinish === 'plasma_wave' || cfg.paintFinish === 'prism_holo'
+              ? '#38BDF8'
+              : cfg.paintFinish === 'toxic_circuit'
+                ? '#00F5A0'
+                : cfg.paintFinish === 'magma_core'
+                  ? '#F97316'
+                  : cfg.paintFinish === 'gold_marble'
+                    ? '#FACC15'
+                    : cfg.bodyColor;
+
+    const fxMat = new StandardMaterial(`${uid}_pfx_m_${paintFxVersion}`, scene);
     fxMat.diffuseColor = Color3.FromHexString(glowHex);
     fxMat.emissiveColor = Color3.FromHexString(glowHex);
     fxMat.alpha = 0.85;
     fxMat.disableLighting = true;
     mats.push(fxMat);
+    paintFxMats.push(fxMat);
 
     if (
-      config.paintFinish === 'neon_carbon' ||
-      config.paintFinish === 'galaxy' ||
-      config.paintFinish === 'plasma_wave' ||
-      config.paintFinish === 'toxic_circuit'
+      cfg.paintFinish === 'neon_carbon' ||
+      cfg.paintFinish === 'galaxy' ||
+      cfg.paintFinish === 'plasma_wave' ||
+      cfg.paintFinish === 'toxic_circuit'
     ) {
       for (const sx of [-1, 1]) {
         const ug = MeshBuilder.CreateBox(
-          `${uid}_ug_${sx}`,
+          `${uid}_ug_${paintFxVersion}_${sx}`,
           { width: 0.08, height: 0.04, depth: m.bodyLength * 0.6 },
           scene,
         );
         ug.position.set(sx * (m.trackHalfX - 0.1), 0.08, 0);
         ug.material = fxMat;
-        ug.parent = extrasHolder;
+        ug.parent = paintFxHolder;
         meshes.push(ug);
+        paintFxMeshes.push(ug);
       }
     }
 
     for (let i = 0; i < 4; i++) {
-      const sparkle = MeshBuilder.CreatePolyhedron(`${uid}_spk_${i}`, { type: 1, size: 0.065 }, scene);
+      const sparkle = MeshBuilder.CreatePolyhedron(`${uid}_spk_${paintFxVersion}_${i}`, { type: 1, size: 0.065 }, scene);
       const basePos = new Vector3(
         (i % 2 === 0 ? 1 : -1) * (m.trackHalfX + 0.02),
         0.62 + (i % 2) * 0.25,
@@ -1162,11 +1340,13 @@ export function buildBabylonCarRig(
       );
       sparkle.position.copyFrom(basePos);
       sparkle.material = fxMat;
-      sparkle.parent = extrasHolder;
+      sparkle.parent = paintFxHolder;
       paintEffectOrbs.push({ mesh: sparkle, basePos, phase: i * 1.57 });
       meshes.push(sparkle);
+      paintFxMeshes.push(sparkle);
     }
-  }
+  };
+  rebuildPaintFx(currentConfig);
 
   /* ---------------- Shield / repair / boost / trail ---------------- */
   const shieldMat = new StandardMaterial(`${uid}_shield_m`, scene);
@@ -1227,56 +1407,84 @@ export function buildBabylonCarRig(
 
   /* ---------------- Trail particles (style depends on trail id) ---------------- */
   type TrailKind = 'puff' | 'flame' | 'shard' | 'zap' | 'bubble' | 'crystal' | 'ribbon';
-  const trailKind: TrailKind =
-    config.trailId === 'smoke'
+  const resolveTrailKind = (trailId: CarConfig['trailId']): TrailKind =>
+    trailId === 'smoke'
       ? 'puff'
-      : config.trailId === 'nitro_blue' || config.trailId === 'fire'
+      : trailId === 'nitro_blue' || trailId === 'fire'
         ? 'flame'
-        : config.trailId === 'electric' || config.trailId === 'void_lightning'
+        : trailId === 'electric' || trailId === 'void_lightning'
           ? 'zap'
-          : config.trailId === 'sparks' || config.trailId === 'gold_sparks' || config.trailId === 'sonic_boom'
+          : trailId === 'sparks' || trailId === 'gold_sparks' || trailId === 'sonic_boom'
             ? 'shard'
-            : config.trailId === 'toxic'
+            : trailId === 'toxic'
               ? 'bubble'
-              : config.trailId === 'ice' || config.trailId === 'frost_ice'
+              : trailId === 'ice' || trailId === 'frost_ice'
                 ? 'crystal'
                 : 'ribbon';
 
-  const glowMat = (name: string, hex: string, alpha = 1) => {
-    const mt = new StandardMaterial(`${uid}_${name}`, scene);
-    mt.diffuseColor = Color3.FromHexString(hex);
-    mt.emissiveColor = Color3.FromHexString(hex);
-    mt.disableLighting = true;
-    mt.alpha = alpha;
-    mats.push(mt);
-    return mt;
-  };
-
-  const poolCount = lowDetail ? 4 : trailKind === 'flame' ? 4 : trailKind === 'ribbon' ? 6 : trailKind === 'zap' ? 6 : 8;
+  let trailKind: TrailKind = resolveTrailKind(currentConfig.trailId);
   const trailCores: { mesh: Mesh | InstancedMesh }[] = [];
   const trailMats: StandardMaterial[] = [];
   const ribbonBaseColor = Color3.FromHexString(trailMeta.color);
-  {
+  let trailOwnMats: StandardMaterial[] = [];
+  let trailOwnMeshes: Mesh[] = [];
+  let trailOwnInstances: InstancedMesh[] = [];
+  let trailVersion = 0;
+
+  const rebuildTrailOrbs = (cfg: CarConfig, tMeta: (typeof CAR_TRAILS)[number]) => {
+    for (const inst of trailOwnInstances) {
+      if (!inst.isDisposed()) inst.dispose();
+    }
+    for (const msh of trailOwnMeshes) {
+      if (!msh.isDisposed()) msh.dispose();
+    }
+    for (const mt of trailOwnMats) mt.dispose();
+    removeFromArray(instances, trailOwnInstances);
+    removeFromArray(meshes, trailOwnMeshes);
+    removeFromArray(mats, trailOwnMats);
+    trailOwnInstances = [];
+    trailOwnMeshes = [];
+    trailOwnMats = [];
+    trailOrbs.length = 0;
+    trailCores.length = 0;
+    trailMats.length = 0;
+
+    trailVersion += 1;
+    trailKind = resolveTrailKind(cfg.trailId);
+    ribbonBaseColor.copyFrom(Color3.FromHexString(tMeta.color));
+
+    const glowMat = (name: string, hex: string, alpha = 1) => {
+      const mt = new StandardMaterial(`${uid}_${name}_v${trailVersion}`, scene);
+      mt.diffuseColor = Color3.FromHexString(hex);
+      mt.emissiveColor = Color3.FromHexString(hex);
+      mt.disableLighting = true;
+      mt.alpha = alpha;
+      mats.push(mt);
+      trailOwnMats.push(mt);
+      return mt;
+    };
+
+    const poolCount = lowDetail ? 4 : trailKind === 'flame' ? 4 : trailKind === 'ribbon' ? 6 : trailKind === 'zap' ? 6 : 8;
     const outerHex =
-      config.trailId === 'fire' ? '#FF7A18' : config.trailId === 'nitro_blue' ? '#2BA8FF' : trailMeta.color;
+      cfg.trailId === 'fire' ? '#FF7A18' : cfg.trailId === 'nitro_blue' ? '#2BA8FF' : tMeta.color;
     const makeMaster = (): Mesh => {
       switch (trailKind) {
         case 'puff':
         case 'bubble':
-          return MeshBuilder.CreateSphere(`${uid}_tp`, { diameter: 0.3, segments: 6 }, scene);
+          return MeshBuilder.CreateSphere(`${uid}_tp_${trailVersion}`, { diameter: 0.3, segments: 6 }, scene);
         case 'flame':
           return MeshBuilder.CreateCylinder(
-            `${uid}_tp`,
+            `${uid}_tp_${trailVersion}`,
             { height: 0.8, diameterTop: 0.0, diameterBottom: 0.24, tessellation: lowDetail ? 6 : 9 },
             scene,
           );
         case 'shard':
         case 'zap':
-          return MeshBuilder.CreateBox(`${uid}_tp`, { width: 0.035, height: 0.035, depth: 0.26 }, scene);
+          return MeshBuilder.CreateBox(`${uid}_tp_${trailVersion}`, { width: 0.035, height: 0.035, depth: 0.26 }, scene);
         case 'crystal':
-          return MeshBuilder.CreatePolyhedron(`${uid}_tp`, { type: 1, size: 0.075 }, scene);
+          return MeshBuilder.CreatePolyhedron(`${uid}_tp_${trailVersion}`, { type: 1, size: 0.075 }, scene);
         default:
-          return MeshBuilder.CreateSphere(`${uid}_tp`, { diameterX: 0.12, diameterY: 0.12, diameterZ: 0.46, segments: 6 }, scene);
+          return MeshBuilder.CreateSphere(`${uid}_tp_${trailVersion}`, { diameterX: 0.12, diameterY: 0.12, diameterZ: 0.46, segments: 6 }, scene);
       }
     };
     const outerMat =
@@ -1292,15 +1500,20 @@ export function buildBabylonCarRig(
       mesh.parent = bodyPivot;
       mesh.isVisible = false;
       mesh.isPickable = false;
-      if (mesh instanceof InstancedMesh) instances.push(mesh);
-      else meshes.push(mesh);
+      if (mesh instanceof InstancedMesh) {
+        instances.push(mesh);
+        trailOwnInstances.push(mesh);
+      } else {
+        meshes.push(mesh);
+        trailOwnMeshes.push(mesh);
+      }
       trailOrbs.push({ mesh: mesh as Mesh, phase: i / poolCount });
     };
     for (let i = 0; i < poolCount; i++) {
-      const mesh = i === 0 ? makeMaster() : (trailOrbs[0].mesh as Mesh).createInstance(`${uid}_tp${i}`);
+      const mesh = i === 0 ? makeMaster() : (trailOrbs[0].mesh as Mesh).createInstance(`${uid}_tp${trailVersion}_${i}`);
       let mt: StandardMaterial | null = outerMat;
       if (trailKind === 'ribbon') {
-        mt = glowMat(`tr_rb${i}`, trailMeta.color);
+        mt = glowMat(`tr_rb${i}`, tMeta.color);
         trailMats.push(mt);
       }
       if (i === 0 && mt) (mesh as Mesh).material = mt;
@@ -1314,19 +1527,25 @@ export function buildBabylonCarRig(
       meshAssign(mesh, i);
     }
     if (trailKind === 'flame') {
-      const coreMat = glowMat('tr_core', config.trailId === 'fire' ? '#FFE27A' : '#E8FBFF');
+      const coreMat = glowMat('tr_core', cfg.trailId === 'fire' ? '#FFE27A' : '#E8FBFF');
       for (let i = 0; i < poolCount; i++) {
-        const core = i === 0 ? makeMaster() : (trailCores[0].mesh as Mesh).createInstance(`${uid}_tc${i}`);
+        const core = i === 0 ? makeMaster() : (trailCores[0].mesh as Mesh).createInstance(`${uid}_tc${trailVersion}_${i}`);
         if (i === 0) (core as Mesh).material = coreMat;
         core.parent = bodyPivot;
         core.isVisible = false;
         core.isPickable = false;
-        if (core instanceof InstancedMesh) instances.push(core);
-        else meshes.push(core);
+        if (core instanceof InstancedMesh) {
+          instances.push(core);
+          trailOwnInstances.push(core);
+        } else {
+          meshes.push(core);
+          trailOwnMeshes.push(core);
+        }
         trailCores.push({ mesh: core });
       }
     }
-  }
+  };
+  rebuildTrailOrbs(currentConfig, trailMeta);
 
   // Burn-out smoke from the rear tyres while drifting
   const driftSmoke: { mesh: Mesh | InstancedMesh; phase: number; side: number }[] = [];
@@ -1420,7 +1639,6 @@ export function buildBabylonCarRig(
   const tmpAnchorScaled = new Vector3();
   const tmpAnchorRoot = new Vector3();
   const tmpCross = new Vector3();
-  let lodLevel: 0 | 1 | 2 = 0;
   let brakeLevel = 0;
   let throttleLevel = 0;
   let squash = 0;
@@ -1457,8 +1675,79 @@ export function buildBabylonCarRig(
       lodLevel = level;
       const showDetail = level === 0;
       for (const dm of detailMeshes) dm.setEnabled(showDetail);
-      driverRig.root.setEnabled(level < 2);
+      rig.driverRig?.root.setEnabled(level < 2);
       for (const a of armMeshes) a.mesh.setEnabled(level < 2);
+    },
+    attachDriverRig: (nextDriver, skin) => {
+      if (rig.disposed) return;
+      if (rig.driverRig && ownsDriverRig && rig.driverRig !== nextDriver) {
+        rig.driverRig.dispose();
+      }
+      ownsDriverRig = false;
+      rig.driverRig = nextDriver;
+      if (nextDriver && !nextDriver.disposed) {
+        if (skin) rig.driverSkin = skin;
+        nextDriver.root.parent = extrasHolder;
+        nextDriver.root.position.set(0, m.seatY, m.seatZ + 0.02);
+        nextDriver.root.scaling.setAll(m.driverScale);
+        nextDriver.root.rotation.set(0, 0, 0);
+        nextDriver.teamRing.isVisible = false;
+        nextDriver.root.setEnabled(lodLevel < 2);
+      }
+    },
+    updateConfigInPlace: (rawNext) => {
+      if (rig.disposed) return false;
+      const next = normalizeCarConfig(rawNext);
+      if (next.modelId !== currentConfig.modelId) return false;
+      const prev = currentConfig;
+      currentConfig = next;
+      rig.config = next;
+
+      const bodyChanged = next.bodyColor !== prev.bodyColor;
+      const finishChanged = next.paintFinish !== prev.paintFinish;
+      if (bodyChanged || finishChanged) {
+        applyPaintMatProperties(paintMat, scene, next.bodyColor, next.paintFinish, lowDetail, simplifyPbr);
+        const nextUpper = next.bodyColor.toUpperCase();
+        const nextSec = nextUpper === '#1E293B' ? '#64748B' : nextUpper === '#F8FAFC' ? '#0F172A' : '#F8FAFC';
+        secMat.albedoColor = Color3.FromHexString(nextSec);
+        const nextAccent = next.paintFinish === 'neon_carbon' ? next.bodyColor : '#22D3EE';
+        accentGlowMat.diffuseColor = Color3.FromHexString(nextAccent);
+        accentGlowMat.emissiveColor = Color3.FromHexString(nextAccent);
+        rebuildPaintFx(next);
+      }
+
+      if (next.rimColor !== prev.rimColor) {
+        applyPaintMatProperties(rimMat, scene, next.rimColor, 'metallic', lowDetail, simplifyPbr);
+        futureGlowMat.diffuseColor = Color3.FromHexString(next.rimColor);
+        futureGlowMat.emissiveColor = Color3.FromHexString(next.rimColor);
+      }
+
+      if (next.spoilerId !== prev.spoilerId) {
+        rebuildSpoiler(next);
+      }
+
+      if (next.decalId !== prev.decalId) {
+        rebuildDecals(next);
+      } else if (bodyChanged && next.decalId !== 'none') {
+        for (const entry of decalOwnMats) {
+          const tex = decalTexture(scene, next.decalId, next.bodyColor, entry.variant, lowDetail);
+          if (tex) entry.mat.diffuseTexture = tex;
+        }
+      }
+
+      if (next.wheelId !== prev.wheelId && !isHover) {
+        rebuildWheels(next);
+      }
+
+      if (next.trailId !== prev.trailId) {
+        const nextTrailMeta = CAR_TRAILS.find((t) => t.id === next.trailId) || CAR_TRAILS[1];
+        flameMat.diffuseColor = Color3.FromHexString(nextTrailMeta.color);
+        flameMat.emissiveColor = Color3.FromHexString(nextTrailMeta.color);
+        rig.trailColor = nextTrailMeta.color;
+        rebuildTrailOrbs(next, nextTrailMeta);
+      }
+
+      return true;
     },
     updateState: ({
       speed,
@@ -1670,7 +1959,7 @@ export function buildBabylonCarRig(
             mesh.scaling.set(1, 1, Math.max(0.3, (1 - cyc) * 1.9));
             const mt = trailMats[i];
             if (mt) {
-              if (config.trailId === 'rainbow') {
+              if (currentConfig.trailId === 'rainbow') {
                 const hue = ((time * 1.4 + i * 0.17 + cyc * 0.5) % 1) * Math.PI * 2;
                 mt.diffuseColor.set(
                   0.5 + 0.5 * Math.sin(hue),
@@ -1781,18 +2070,18 @@ export function buildBabylonCarRig(
         }
 
         const hasTelemetry = pitch !== undefined || roll !== undefined;
+        const hitRollWobble = hitTimer > 0 ? Math.sin(time * 36) * 0.045 : 0;
+        const hitPitchWobble = hitTimer > 0 ? Math.cos(time * 34) * 0.03 : 0;
         const targetRoll = hasTelemetry
-          ? (roll ?? 0) + (hitTimer > 0 ? Math.sin(time * 36) * 0.14 : 0)
-          : steer * (drifting ? 0.11 : 0.06) + (hitTimer > 0 ? Math.sin(time * 36) * 0.14 : 0);
+          ? (roll ?? 0) + hitRollWobble
+          : steer * (drifting ? 0.11 : 0.06) + hitRollWobble;
         const accelPitch = -speedAccel * 0.0022;
-        const targetPitch =
-          hitTimer > 0
-            ? Math.cos(time * 34) * 0.09
-            : hasTelemetry
-              ? (pitch ?? 0)
-              : showTurbo
-                ? -0.04
-                : Math.max(-0.04, Math.min(0.04, accelPitch));
+        const basePitch = hasTelemetry
+          ? (pitch ?? 0)
+          : showTurbo
+            ? -0.04
+            : Math.max(-0.04, Math.min(0.04, accelPitch));
+        const targetPitch = basePitch + hitPitchWobble;
 
         rig.bodyPivot.rotation.z += (targetRoll - rig.bodyPivot.rotation.z) * Math.min(1, safeDt * 14);
         rig.bodyPivot.rotation.x += (targetPitch - rig.bodyPivot.rotation.x) * Math.min(1, safeDt * 14);
@@ -1804,11 +2093,11 @@ export function buildBabylonCarRig(
         rig.wheelHolder.position.y += (hoverFloat - rig.wheelHolder.position.y) * Math.min(1, safeDt * 16);
       }
 
-      /* Collision squash & stretch */
+      /* Subtle collision impact shudder */
       const targetSquash = hitTimer > 0 ? 1 : 0;
       squash += (targetSquash - squash) * Math.min(1, safeDt * 18);
       const wob = squash * (0.5 + 0.5 * Math.sin(time * 42));
-      rig.bodyPivot.scaling.set(1 + wob * 0.035, 1 - wob * 0.06, 1 + wob * 0.025);
+      rig.bodyPivot.scaling.set(1 + wob * 0.008, 1 - wob * 0.015, 1 + wob * 0.006);
 
       /* Visible suspension arms follow the chassis motion (zero per-frame allocations) */
       if (armMeshes.length > 0 && lodLevel < 2) {
@@ -1850,7 +2139,7 @@ export function buildBabylonCarRig(
     },
     dispose: () => {
       rig.disposed = true;
-      driverRig.dispose();
+      if (rig.driverRig && ownsDriverRig) rig.driverRig.dispose();
       for (const inst of instances) if (!inst.isDisposed()) inst.dispose();
       root.dispose(false, false);
       for (const msh of meshes) {

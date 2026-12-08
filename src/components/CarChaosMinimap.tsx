@@ -4,6 +4,7 @@ import {
   CIRCUIT_BOUNDS,
   CIRCUIT_FINISH_SAMPLE_IDX,
   CIRCUIT_MINIMAP_POINTS,
+  CIRCUIT_POINT_TO_POINT,
   CIRCUIT_SAMPLES,
   CIRCUIT_TRACK_ID,
 } from '../shared/trackMap.ts';
@@ -50,7 +51,7 @@ const CarChaosMinimapInner: React.FC<CarChaosMinimapProps> = ({
   const trackKey = CIRCUIT_TRACK_ID;
   const { pathD, altPathD, finishLine } = useMemo(() => {
     const pts = CIRCUIT_MINIMAP_POINTS.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.z).toFixed(1)}`);
-    const d = pts.length > 0 ? `M ${pts.join(' L ')} Z` : '';
+    const d = pts.length > 0 ? `M ${pts.join(' L ')}${CIRCUIT_POINT_TO_POINT ? '' : ' Z'}` : '';
     const altPts = CIRCUIT_ALT_MINIMAP_POINTS.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.z).toFixed(1)}`);
     const altD = altPts.length > 0 ? `M ${altPts.join(' L ')}` : '';
     const sf = CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX] || CIRCUIT_SAMPLES[0];

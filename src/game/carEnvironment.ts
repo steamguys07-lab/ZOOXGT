@@ -126,6 +126,10 @@ function getOrBuildFaces(size: number): Uint8Array[] {
   return faces;
 }
 
+export function prewarmCarEnvironmentFaces(size = 64): void {
+  getOrBuildFaces(size);
+}
+
 export function getCarEnvironment(scene: Scene, size = 64): RawCubeTexture {
   const cached = cache.get(scene);
   if (cached) return cached;

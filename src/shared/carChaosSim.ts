@@ -6,10 +6,13 @@ import {
   CIRCUIT_FINISH_SAMPLE_IDX,
   CIRCUIT_FORK_CONNECTORS,
   CIRCUIT_ITEM_BOXES,
+  CIRCUIT_OBSTACLES,
+  CIRCUIT_POINT_TO_POINT,
   CIRCUIT_RAMPS,
   CIRCUIT_SAMPLES,
   CIRCUIT_TOTAL_LENGTH,
   getFinishParkingSlot,
+  getObstaclePropPos,
   getStartGridSlot,
   isForkJunctionOpen,
   junctionScale,
@@ -642,6 +645,48 @@ export function stepCarPhysicsKinematics(
     }
   }
 
+  // 3) Rocce e ostacoli solidi lungo il tracciato
+  for (let oIdx = 0; oIdx < CIRCUIT_OBSTACLES.length; oIdx++) {
+    const obs = CIRCUIT_OBSTACLES[oIdx];
+    const oPos = getObstaclePropPos(obs, 0);
+    if (Math.abs(car.pos.y - oPos.y) > 3.2) continue;
+    const maxCheck = obs.radius + 2.5;
+    if (Math.abs(car.pos.x - oPos.x) > maxCheck || Math.abs(car.pos.z - oPos.z) > maxCheck) continue;
+
+    let bestPen = 0;
+    let bestNx = 0;
+    let bestNz = 1;
+    let bestLever = 0;
+    for (const lever of [0, PROBE_LEN, -PROBE_LEN]) {
+      const px = car.pos.x + cFwdX * lever;
+      const pz = car.pos.z + cFwdZ * lever;
+      const dx = px - oPos.x;
+      const dz = pz - oPos.z;
+      const hitRadius = obs.radius + (lever === 0 ? 0.92 : 0.72);
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= hitRadius * hitRadius) continue;
+      const dist = Math.sqrt(d2);
+      const pen = hitRadius - dist;
+      if (pen > bestPen) {
+        bestPen = pen;
+        if (dist > 0.02) {
+          bestNx = dx / dist;
+          bestNz = dz / dist;
+        } else {
+          bestNx = -cFwdX;
+          bestNz = -cFwdZ;
+        }
+        bestLever = lever;
+      }
+    }
+
+    if (bestPen > 0) {
+      const contactX = oPos.x + bestNx * obs.radius;
+      const contactZ = oPos.z + bestNz * obs.radius;
+      resolveWallContact(bestNx, bestNz, bestPen, contactX, contactZ, bestLever);
+    }
+  }
+
   if (wallImpactSpeed > 0) {
     proj = projectToCircuit(car.pos.x, car.pos.z, car.onShortcut, car.sampleHint);
     car.onShortcut = proj.onShortcut;
@@ -1011,13 +1056,33 @@ export function advanceRemoteCarProxy(body: RemoteCarProxyState, dt: number): vo
   body.speed = body.vx * Math.sin(body.yaw) + body.vz * Math.cos(body.yaw);
 }
 
+export interface CarChaosIntroTiming {
+  mapCinematicSec: number;
+  arrivalSec: number;
+  settleSec: number;
+  totalSec: number;
+}
+
+const INTRO_TIMING_BY_TRACK: Record<CircuitTrackId, CarChaosIntroTiming> = {
+  classic: { mapCinematicSec: 7.2, arrivalSec: 1.45, settleSec: 0.55, totalSec: 9.2 },
+  ring: { mapCinematicSec: 7.0, arrivalSec: 1.45, settleSec: 0.55, totalSec: 9.0 },
+  candy: { mapCinematicSec: 7.2, arrivalSec: 1.45, settleSec: 0.55, totalSec: 9.2 },
+  rally: { mapCinematicSec: 7.4, arrivalSec: 1.45, settleSec: 0.55, totalSec: 9.4 },
+};
+
+export function getCarChaosIntroTiming(trackId?: CircuitTrackId | null): CarChaosIntroTiming {
+  return INTRO_TIMING_BY_TRACK[normalizeCircuitTrackId(trackId)];
+}
+
 export const INTRO_TRACK_PHASE_SEC = 1.55;
 export const INTRO_CAR_STEP_SEC = 1.45;
 export const INTRO_LINEUP_PHASE_SEC = 1.65;
 
-export function getCarChaosIntroDurationMs(playerCount: number): number {
-  const count = Math.max(1, playerCount);
-  return Math.round((INTRO_TRACK_PHASE_SEC + count * INTRO_CAR_STEP_SEC + INTRO_LINEUP_PHASE_SEC) * 1000);
+export function getCarChaosIntroDurationMs(
+  _playerCount: number,
+  trackId?: CircuitTrackId | null,
+): number {
+  return Math.round(getCarChaosIntroTiming(trackId).totalSec * 1000);
 }
 
 export class CarChaosWorld {
@@ -1071,10 +1136,10 @@ export class CarChaosWorld {
     this.trackId = normalizeCircuitTrackId(settings.trackId);
     setCircuitTrack(this.trackId);
     this.fixedStep = fixedStep;
-    this.totalLaps = settings.laps || 3;
+    this.totalLaps = CIRCUIT_POINT_TO_POINT ? 1 : settings.laps || 3;
     this.totalDurationMs = (settings.durationMinutes || 5) * 60_000;
     this.timeRemainingMs = this.totalDurationMs;
-    this.introDurationMs = getCarChaosIntroDurationMs(players.length);
+    this.introDurationMs = getCarChaosIntroDurationMs(players.length, this.trackId);
     this.weather = settings.weather || 'sunny';
     this.timeOfDay = settings.timeOfDay || 'day';
     const rawInterval = settings.knockoutIntervalSec;
@@ -1136,7 +1201,7 @@ export class CarChaosWorld {
         repairTimer: 0,
         destroyedTimer: 0,
         invulnTimer: 0,
-        virtualLap: 0,
+        virtualLap: CIRCUIT_POINT_TO_POINT ? 1 : 0,
         prevProgressT: proj.lapProgressT,
         progress: proj.lapProgressT - 1,
         rank: idx + 1,
@@ -1949,7 +2014,7 @@ export class CarChaosWorld {
         car.wallCooldown = 0.45;
         if (car.invulnTimer <= 0 && car.destroyedTimer <= 0) {
           car.wallFxCooldown = 0.28;
-          this.applyCrashDamage(car, dmg, `Urto staccionata! -${dmg} Energia`, contactPos);
+          this.applyCrashDamage(car, dmg, `Urto ostacolo! -${dmg} Energia`, contactPos, 'car_wall_hit');
           dealtCrashDmg = true;
           if (car.destroyedTimer > 0) return;
         }
@@ -2161,14 +2226,14 @@ export class CarChaosWorld {
             Math.min(16, Math.max(4, (impactMag - 3.0) * 0.72 * (specB.collisionMassFactor / specA.collisionMassFactor))),
           );
           a.colDmgCooldown = 0.55;
-          this.applyCrashDamage(a, dmgA, `Collisione! -${dmgA} Energia`);
+          this.applyCrashDamage(a, dmgA, `Collisione! -${dmgA} Energia`, contactPos, null);
         }
         if (b.colDmgCooldown <= 0) {
           const dmgB = Math.round(
             Math.min(16, Math.max(4, (impactMag - 3.0) * 0.72 * (specA.collisionMassFactor / specB.collisionMassFactor))),
           );
           b.colDmgCooldown = 0.55;
-          this.applyCrashDamage(b, dmgB, `Collisione! -${dmgB} Energia`);
+          this.applyCrashDamage(b, dmgB, `Collisione! -${dmgB} Energia`, contactPos, null);
         }
       }
     }
@@ -2446,6 +2511,7 @@ export class CarChaosWorld {
     damage: number,
     hitNotice: string,
     eventPos?: Vec3,
+    emitCrashEvent: 'car_wall_hit' | null = 'car_wall_hit',
   ): void {
     if (target.destroyedTimer > 0 || target.invulnTimer > 0 || target.eliminated) return;
 
@@ -2461,16 +2527,18 @@ export class CarChaosWorld {
     }
 
     target.hp = Math.max(0, target.hp - damage);
-    target.hitTimer = 0.45;
-    target.vx *= 0.86;
-    target.vz *= 0.86;
-    target.speed *= 0.86;
+    target.hitTimer = 0.18;
+    target.vx *= 0.88;
+    target.vz *= 0.88;
+    target.speed *= 0.88;
     this.setCarNotice(target, hitNotice, 1.4);
-    this.pendingEvents.push({
-      type: 'car_hit',
-      playerId: target.playerId,
-      pos: eventPos ? { ...eventPos } : { ...target.pos },
-    });
+    if (emitCrashEvent) {
+      this.pendingEvents.push({
+        type: emitCrashEvent,
+        playerId: target.playerId,
+        pos: eventPos ? { ...eventPos } : { ...target.pos },
+      });
+    }
 
     if (target.hp <= 0) {
       this.triggerCarDestruction(target);
@@ -3604,7 +3672,34 @@ function computeSmartBotControl(
   // Pull back toward centerline whenever near the outer wall
   const wallProximity = proj.absLateral / Math.max(1, proj.halfWidth);
   const laneBlend = wallProximity > 0.55 ? Math.max(0, 1 - (wallProximity - 0.55) * 3.0) : 1;
-  const laneOffset = baseLane * laneBlend;
+  let laneOffset = baseLane * laneBlend;
+
+  // Steer smoothly around solid road obstacles (e.g. rock boulders)
+  if (CIRCUIT_OBSTACLES.length > 0) {
+    for (let oIdx = 0; oIdx < CIRCUIT_OBSTACLES.length; oIdx++) {
+      const obs = CIRCUIT_OBSTACLES[oIdx];
+      const oPos = getObstaclePropPos(obs, 0);
+      const dx = oPos.x - x;
+      const dz = oPos.z - z;
+      const fwdDist = dx * curDir.x + dz * curDir.z;
+      if (fwdDist < -1.5 || fwdDist > 34) continue;
+      const obsLatFromTarget =
+        (oPos.x - targetSample.pos.x) * targetSample.right.x +
+        (oPos.z - targetSample.pos.z) * targetSample.right.z;
+      const clearance = obs.radius + 2.35;
+      if (Math.abs(laneOffset - obsLatFromTarget) < clearance) {
+        const altPlus = obsLatFromTarget + clearance;
+        const altMinus = obsLatFromTarget - clearance;
+        const canPlus = Math.abs(altPlus) <= Math.max(1.2, targetSample.halfWidth - 1.6);
+        const canMinus = Math.abs(altMinus) <= Math.max(1.2, targetSample.halfWidth - 1.6);
+        if (canPlus && (!canMinus || Math.abs(altPlus) <= Math.abs(altMinus))) {
+          laneOffset = altPlus;
+        } else if (canMinus) {
+          laneOffset = altMinus;
+        }
+      }
+    }
+  }
 
   const tx = targetSample.pos.x + targetSample.right.x * laneOffset;
   const tz = targetSample.pos.z + targetSample.right.z * laneOffset;

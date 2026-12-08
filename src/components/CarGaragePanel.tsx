@@ -1,5 +1,5 @@
 import { decalPreviewUrl } from '../game/carStyle.ts';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Car,
@@ -741,7 +741,9 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
   title = 'GARAGE',
 }) => {
   const savedNormalized = normalizeCarConfig(carConfig || DEFAULT_CAR_CONFIG);
+  const savedSkin: CharacterSkin = skin || { characterId: 'fox', bodyColor: '#F97316' };
   const [draft, setDraft] = useState<CarConfig>(savedNormalized);
+  const [draftSkin, setDraftSkin] = useState<CharacterSkin>(savedSkin);
   const [lockedPreview, setLockedPreview] = useState<LockedPreviewState>({});
   const [focusedLocked, setFocusedLocked] = useState<LockedCandidate | null>(null);
   const [activeCategory, setActiveCategory] = useState<GarageCategory>('car');
@@ -749,6 +751,8 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const activeSavesRef = useRef(0);
+  const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setDraft(normalizeCarConfig(carConfig || DEFAULT_CAR_CONFIG));
@@ -763,7 +767,18 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
     carConfig?.trailId,
   ]);
 
-  const savedSkin: CharacterSkin = skin || { characterId: 'fox', bodyColor: '#F97316' };
+  useEffect(() => {
+    if (skin?.characterId) {
+      setDraftSkin({ characterId: skin.characterId, bodyColor: skin.bodyColor });
+    }
+  }, [skin?.characterId, skin?.bodyColor]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
   const unlockedSet = new Set(unlockedCosmetics);
 
   const isOwned = (itemId: string, price: number) => price <= 0 || unlockedSet.has(itemId);
@@ -771,7 +786,7 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
   const previewCarModel = getCarModelDef(lockedPreview.car ?? draft.modelId);
   const previewCarOwned = isOwned(previewCarModel.id, previewCarModel.price);
 
-  const previewDriverDef = getAnimalDef(lockedPreview.driver ?? savedSkin.characterId);
+  const previewDriverDef = getAnimalDef(lockedPreview.driver ?? draftSkin.characterId);
   const previewDriverOwned = isOwned(previewDriverDef.id, previewDriverDef.price);
 
   const displayCarConfig: CarConfig = {
@@ -793,13 +808,15 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
 
   const showToastNotice = (text: string) => {
     setNotice(text);
-    window.setTimeout(() => {
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
       setNotice((cur) => (cur === text ? '' : cur));
-    }, 1500);
+    }, 1400);
   };
 
   const autoSaveCar = async (next: CarConfig) => {
     setDraft(next);
+    activeSavesRef.current += 1;
     setSaving(true);
     setErrorMsg('');
     try {
@@ -808,7 +825,8 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore salvataggio');
     } finally {
-      setSaving(false);
+      activeSavesRef.current = Math.max(0, activeSavesRef.current - 1);
+      if (activeSavesRef.current === 0) setSaving(false);
     }
   };
 
@@ -859,16 +877,20 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
       });
       return;
     }
+    const nextSkin: CharacterSkin = { characterId: def.id, bodyColor: def.accentColor };
+    setDraftSkin(nextSkin);
     clearLockedKind('driver');
     if (!onUpdateSkin) return;
+    activeSavesRef.current += 1;
     setSaving(true);
     try {
-      await onUpdateSkin({ characterId: def.id, bodyColor: def.accentColor });
+      await onUpdateSkin(nextSkin);
       showToastNotice(`${def.name.split(' ')[0]} equipaggiato`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore salvataggio');
     } finally {
-      setSaving(false);
+      activeSavesRef.current = Math.max(0, activeSavesRef.current - 1);
+      if (activeSavesRef.current === 0) setSaving(false);
     }
   };
 
@@ -1035,7 +1057,9 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
       if (kind === 'driver') {
         if (onUpdateSkin) {
           const def = getAnimalDef(value);
-          await onUpdateSkin({ characterId: def.id, bodyColor: def.accentColor });
+          const nextSkin = { characterId: def.id, bodyColor: def.accentColor };
+          setDraftSkin(nextSkin);
+          await onUpdateSkin(nextSkin);
         }
       } else {
         const nextCar: CarConfig = { ...draft };
@@ -1054,7 +1078,7 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore acquisto');
     } finally {
-      setSaving(false);
+      setSaving(activeSavesRef.current > 0);
     }
   };
 
@@ -1313,7 +1337,7 @@ const CarGaragePanelInner: React.FC<CarGaragePanelProps> = ({
                     key={a.id}
                     animal={a}
                     isSelected={previewDriverDef.id === a.id}
-                    isEquipped={savedSkin.characterId === a.id && !lockedPreview.driver}
+                    isEquipped={draftSkin.characterId === a.id && !lockedPreview.driver}
                     isOwned
                     onSelect={() => void handleSelectDriver(a.id)}
                   />

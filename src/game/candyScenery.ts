@@ -79,6 +79,8 @@ export interface CandySceneryCtx {
       backFaceCulling?: boolean;
     },
   ) => StandardMaterial | PBRMaterial;
+  checkpoint?: () => Promise<boolean>;
+  onProgress?: (pct: number) => void;
 }
 
 export interface CandySceneryHooks {
@@ -198,10 +200,12 @@ function lat(s: TrackSample, l: number, dy = 0): V3 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Main builder
+// Main async builder (yields to rAF between heavy sections)
 // ---------------------------------------------------------------------------------------------
-export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
+export async function buildCandySceneryAsync(ctx: CandySceneryCtx): Promise<CandySceneryHooks | null> {
   const { scene, quality, isLow, isWet } = ctx;
+  const check = ctx.checkpoint ?? (async () => false);
+  const report = ctx.onProgress;
   const detail = quality === 'low' ? 0 : quality === 'medium' ? 1 : 2;
   const density = quality === 'low' ? 0.5 : quality === 'medium' ? 0.75 : 1;
   const MAIN = CIRCUIT_SAMPLES;
@@ -389,6 +393,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
   ground.isPickable = false;
   ground.freezeWorldMatrix();
   ctx.meshes.push(ground);
+  report?.(22);
+  if (await check()) return null;
 
   // ============================================================================================
   // 2. ROAD SURFACES (main loop + shortcut branch)
@@ -526,6 +532,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
       }
     }
   }
+  report?.(28);
+  if (await check()) return null;
 
   // ============================================================================================
   // 3. START / FINISH, GRID, GANTRY
@@ -679,6 +687,7 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
       finishFlashBeams.push(beam);
     }
   }
+  if (await check()) return null;
 
   // ============================================================================================
   // 4. BOOST PADS & RAMPS (positions come from candyMap so they match the physics exactly)
@@ -752,6 +761,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
       ctx.meshes.push(rail);
     }
   }
+  report?.(31);
+  if (await check()) return null;
 
   // ============================================================================================
   // 5. PRIMITIVE BUILDERS FOR PROPS (world-space, tinted, merged later)
@@ -973,7 +984,9 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
         placedXZ.push({ x, z, r: rad * f.s });
       }
     }
+    if (await check()) return null;
   }
+  report?.(34);
 
   // ---- canyon walls along the shortcut (chocolate cliffs + rock-candy) ----------------------
   for (let i = 8; i < ALT.length - 18; i++) {
@@ -1132,6 +1145,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
     const rv = strip('candy_river', A, B, (i) => [0, i], (i) => [1, i], { x: 0, y: 1, z: 0 }, scene);
     addStatic(rv, chocMat);
   }
+  report?.(37);
+  if (await check()) return null;
 
   // ============================================================================================
   // 6. TUNNELS (waffle, with ceiling lamps) + DONUT GATES
@@ -1249,6 +1264,7 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
       addTo('prop', propMat, sp, structLod + 80, { x: s.pos.x, z: s.pos.z });
     }
   }
+  if (await check()) return null;
 
   // ============================================================================================
   // 7. ROADSIDE FURNITURE: candy-cane lamps, chevron signs, sponsor arches, fork gantry
@@ -1399,6 +1415,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
       }
     }
   }
+  report?.(40);
+  if (await check()) return null;
 
   // ============================================================================================
   // 8. ROTATING DECORATIVE DONUT WHEELS & PINWHEELS (off-track, no collisions needed)
@@ -1525,6 +1543,8 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
   // ============================================================================================
   // 10. MERGE EVERYTHING
   // ============================================================================================
+  const groupCount = Math.max(1, groups.size);
+  let groupIdx = 0;
   for (const [k, g] of groups) {
     const name = `candy_${k.replace(/\|/g, '_')}`;
     for (const m of g.items) {
@@ -1544,6 +1564,11 @@ export function buildCandyScenery(ctx: CandySceneryCtx): CandySceneryHooks {
     if (g.lod > 0) merged.addLODLevel(g.lod, null);
     merged.freezeWorldMatrix();
     ctx.meshes.push(merged);
+    groupIdx++;
+    if (groupIdx % 4 === 0) {
+      report?.(40 + Math.round((groupIdx / groupCount) * 7));
+      if (await check()) return null;
+    }
   }
 
   void padNodeBars;

@@ -157,7 +157,7 @@
       "createdAt": "2026-12-03T18:15:59.865Z",
       "claimedPassTiers": [],
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -166,7 +166,8 @@
         "decalId": "stripes",
         "trailId": "nitro_blue"
       },
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_3f67fc67-f73": {
       "id": "usr_3f67fc67-f73",
@@ -327,7 +328,7 @@
       "token": "5636e499ed52690a59bc75b70bec4168cadc2744265d6df9",
       "createdAt": "2026-12-03T19:46:08.244Z",
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -336,7 +337,8 @@
         "decalId": "stripes",
         "trailId": "nitro_blue"
       },
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_3ac55548-224": {
       "id": "usr_3ac55548-224",
@@ -504,7 +506,8 @@
       "isGuest": true,
       "token": "11078823e28b97ebbf58406a7f487cb5ba574ceb298a99c6",
       "createdAt": "2026-12-06T21:09:11.497Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_4a141f72-e80": {
       "id": "usr_4a141f72-e80",
@@ -660,7 +663,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -672,7 +675,8 @@
       "isGuest": true,
       "token": "5e10f839e7778f586279a9e9abc06e0a7c03ced5d16cdfb9",
       "createdAt": "2026-12-06T21:24:16.461Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_44402fba-872": {
       "id": "usr_44402fba-872",
@@ -828,7 +832,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -840,7 +844,8 @@
       "isGuest": true,
       "token": "95a22b685df87430c9a7d192d2f7c7b2e29a25a7bb65bf20",
       "createdAt": "2026-12-06T21:24:16.480Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_800fd605-c35": {
       "id": "usr_800fd605-c35",
@@ -996,7 +1001,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1008,7 +1013,8 @@
       "isGuest": true,
       "token": "ce57a9a65051866dbdd2ea894d4191d865120bcd13d5dc8d",
       "createdAt": "2026-12-06T21:24:36.923Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_063525d0-ba8": {
       "id": "usr_063525d0-ba8",
@@ -1164,7 +1170,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1176,7 +1182,8 @@
       "isGuest": true,
       "token": "d924ca066874d9d9757635a7be9cb4f76420992b3e3ce522",
       "createdAt": "2026-12-06T21:24:36.939Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_ee573f81-218": {
       "id": "usr_ee573f81-218",
@@ -1332,7 +1339,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1344,7 +1351,8 @@
       "isGuest": true,
       "token": "a6a3b9e109be91a6995d13ed25d4516d0136d50496bd2802",
       "createdAt": "2026-12-06T21:24:57.103Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_4cc94e31-692": {
       "id": "usr_4cc94e31-692",
@@ -1500,7 +1508,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1512,7 +1520,8 @@
       "isGuest": true,
       "token": "0f602567910a58c4b71ab3e7bb28f184df57b62430019a3e",
       "createdAt": "2026-12-06T21:24:57.124Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_9603cfaa-3ca": {
       "id": "usr_9603cfaa-3ca",
@@ -1668,7 +1677,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1680,7 +1689,8 @@
       "isGuest": true,
       "token": "a83b6f187188909df2dc26ca5d8723a2794b881b56b8fbd1",
       "createdAt": "2026-12-06T21:25:21.321Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_f14c3b60-1db": {
       "id": "usr_f14c3b60-1db",
@@ -1836,7 +1846,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -1848,7 +1858,8 @@
       "isGuest": true,
       "token": "bb1afe82778a1b4581c5bc284e150669153e1d5d03d844ea",
       "createdAt": "2026-12-06T21:25:21.337Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_01d7026e-ec4": {
       "id": "usr_01d7026e-ec4",
@@ -2018,7 +2029,8 @@
       "isGuest": true,
       "token": "74bbaee79a872c0529844ad118e5f064334ca0405117361c",
       "createdAt": "2026-12-07T11:23:21.624Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_94c39962-e98": {
       "id": "usr_94c39962-e98",
@@ -2188,7 +2200,8 @@
       "isGuest": true,
       "token": "68a21d1f2aa2843f47952f314b4df709f07620588d775d36",
       "createdAt": "2026-12-07T11:23:22.912Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_b621eede-1d6": {
       "id": "usr_b621eede-1d6",
@@ -2358,7 +2371,8 @@
       "isGuest": true,
       "token": "9d18469c0ab61504d7afe69da3cd5f3f738f04f749de924a",
       "createdAt": "2026-12-07T11:23:23.215Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_3699c232-964": {
       "id": "usr_3699c232-964",
@@ -2528,7 +2542,8 @@
       "isGuest": true,
       "token": "37239f99127daa42d1769d4f60a1dd568f38942229534c5b",
       "createdAt": "2026-12-07T11:23:23.514Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_94dc55ae-991": {
       "id": "usr_94dc55ae-991",
@@ -2684,7 +2699,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -2696,7 +2711,8 @@
       "isGuest": true,
       "token": "6ad6fbb0ffca10890f5f08c47d53895ad130172407458211",
       "createdAt": "2026-12-07T11:25:11.881Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_7ac2c804-340": {
       "id": "usr_7ac2c804-340",
@@ -2852,7 +2868,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -2864,7 +2880,8 @@
       "isGuest": true,
       "token": "fffda8359d0ec829ed711e5a4e4bb8e6676d98fc18ce7c08",
       "createdAt": "2026-12-07T11:25:11.885Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_ef44d6b0-9f8": {
       "id": "usr_ef44d6b0-9f8",
@@ -3020,7 +3037,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3032,7 +3049,8 @@
       "isGuest": true,
       "token": "eca9bae46a93b62e9cd123fd4a8d169312978b1fd87d0356",
       "createdAt": "2026-12-07T19:06:28.946Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_2fcb368a-7ea": {
       "id": "usr_2fcb368a-7ea",
@@ -3188,7 +3206,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3200,7 +3218,8 @@
       "isGuest": true,
       "token": "ce7208798a6bfdec0799a91176ce2ad0eb1c0a3c62422b61",
       "createdAt": "2026-12-07T19:19:56.165Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_f745d562-854": {
       "id": "usr_f745d562-854",
@@ -3356,7 +3375,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3368,7 +3387,8 @@
       "isGuest": true,
       "token": "f2a89d86069fa6ff604e579d2ade4261df2fcfb0cc5b442d",
       "createdAt": "2026-12-07T19:19:56.178Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_7f4a7738-fca": {
       "id": "usr_7f4a7738-fca",
@@ -3524,7 +3544,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3536,7 +3556,8 @@
       "isGuest": true,
       "token": "89a44308abe415a7a83542880a74cfc8f1fc35524b87dbc6",
       "createdAt": "2026-12-07T19:20:22.185Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_6ad31a44-42e": {
       "id": "usr_6ad31a44-42e",
@@ -3692,7 +3713,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3704,7 +3725,8 @@
       "isGuest": true,
       "token": "569158abc49553d0c7fb22c8be14f68263b27088f6bc23ac",
       "createdAt": "2026-12-07T19:20:22.198Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_42ccb8ff-e5d": {
       "id": "usr_42ccb8ff-e5d",
@@ -3860,7 +3882,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -3872,7 +3894,8 @@
       "isGuest": true,
       "token": "06e6cd09d15a0b56b1c247728b709687dcc376f4b3ab3eec",
       "createdAt": "2026-12-07T19:21:00.709Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_ad09a95e-914": {
       "id": "usr_ad09a95e-914",
@@ -4028,7 +4051,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -4040,7 +4063,8 @@
       "isGuest": true,
       "token": "dde805170bc36975d8891e4d468efb46e59bf2ae2c0d5004",
       "createdAt": "2026-12-07T19:21:00.726Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_98868f28-ffd": {
       "id": "usr_98868f28-ffd",
@@ -4196,7 +4220,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -4208,7 +4232,8 @@
       "isGuest": true,
       "token": "9268a2d5b54a715e01eed6dc1210a55be00249661500a741",
       "createdAt": "2026-12-07T19:21:31.292Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_66d105da-a66": {
       "id": "usr_66d105da-a66",
@@ -4364,7 +4389,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -4376,7 +4401,8 @@
       "isGuest": true,
       "token": "c2f79d6a1fd3f4fb235e0f5c7cf158cdb68df7ad6d849394",
       "createdAt": "2026-12-07T19:21:31.311Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_06024c03-47f": {
       "id": "usr_06024c03-47f",
@@ -4532,7 +4558,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -4544,7 +4570,8 @@
       "isGuest": true,
       "token": "764f4af0804f2fe599ca2b3a6050317bfaced01f543f4c8f",
       "createdAt": "2026-12-07T19:22:01.499Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_58d6f2e0-2d8": {
       "id": "usr_58d6f2e0-2d8",
@@ -4700,7 +4727,7 @@
         "bodyColor": "#F97316"
       },
       "equippedCar": {
-        "modelId": "race",
+        "modelId": "hyperion_x",
         "bodyColor": "#EF4444",
         "paintFinish": "gloss",
         "wheelId": "racing",
@@ -4712,7 +4739,8 @@
       "isGuest": true,
       "token": "5263c860d2831b261dc44a26c76c62ec3a3ea0faeeac4d51",
       "createdAt": "2026-12-07T19:22:01.511Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_bdf0cfea-ff6": {
       "id": "usr_bdf0cfea-ff6",
@@ -4880,7 +4908,8 @@
       "isGuest": true,
       "token": "412a07fcc6f1e3c34b47687a687c0e99bb6811366ad0234c",
       "createdAt": "2026-12-08T12:42:26.242Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_4b38c19d-b58": {
       "id": "usr_4b38c19d-b58",
@@ -5048,7 +5077,8 @@
       "isGuest": true,
       "token": "ac37141b31a047da27e232b687f5ab630bfbd646027d3262",
       "createdAt": "2026-12-08T12:42:27.640Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     },
     "usr_c16de630-897": {
       "id": "usr_c16de630-897",
@@ -5216,7 +5246,515 @@
       "isGuest": true,
       "token": "9480e717e44ba226bbc3de2dfca9046e3d9b72b1b1c5be9d",
       "createdAt": "2026-12-08T12:42:27.856Z",
-      "testCoins2000Granted": true
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
+    },
+    "usr_871e949a-92b": {
+      "id": "usr_871e949a-92b",
+      "username": "Player_7071",
+      "avatarColor": "#F97316",
+      "level": 1,
+      "xp": 0,
+      "coins": 2000,
+      "wins": 0,
+      "matchesPlayed": 0,
+      "revives": 0,
+      "bestTimes": {},
+      "unlockedCosmetics": [
+        "race",
+        "hatchback_sports",
+        "kart",
+        "sedan_sports",
+        "suv",
+        "police",
+        "truck",
+        "race_future",
+        "vortex_gt",
+        "hyperion_x",
+        "hover_delorean",
+        "fox",
+        "panda",
+        "bunny",
+        "cat",
+        "penguin",
+        "mouse",
+        "koala",
+        "dog",
+        "cow",
+        "frog",
+        "dolphin",
+        "lion",
+        "horse",
+        "wolf",
+        "tiger",
+        "shark",
+        "color:red",
+        "rim:red",
+        "color:blue",
+        "rim:blue",
+        "color:amber",
+        "rim:amber",
+        "color:emerald",
+        "rim:emerald",
+        "color:white",
+        "rim:white",
+        "color:obsidian",
+        "rim:obsidian",
+        "color:pink",
+        "rim:pink",
+        "color:purple",
+        "rim:purple",
+        "color:cyan",
+        "rim:cyan",
+        "color:orange",
+        "rim:orange",
+        "color:mint_cyber",
+        "rim:mint_cyber",
+        "color:crimson_neon",
+        "rim:crimson_neon",
+        "color:lava_magma",
+        "rim:lava_magma",
+        "color:gold_rush",
+        "rim:gold_rush",
+        "color:cosmic_indigo",
+        "rim:cosmic_indigo",
+        "color:emerald_prism",
+        "rim:emerald_prism",
+        "color:violet_hyper",
+        "rim:violet_hyper",
+        "finish:gloss",
+        "finish:metallic",
+        "finish:matte",
+        "finish:camo",
+        "finish:pearlescent",
+        "finish:spectraflame",
+        "finish:chrome",
+        "finish:fire_fade",
+        "finish:neon_carbon",
+        "finish:plasma_wave",
+        "finish:toxic_circuit",
+        "finish:magma_core",
+        "finish:gold_marble",
+        "finish:holo",
+        "finish:prism_holo",
+        "finish:galaxy",
+        "wheel:racing",
+        "wheel:default",
+        "wheel:truck",
+        "wheel:dark",
+        "wheel:aero_disc",
+        "wheel:offroad_spike",
+        "wheel:future",
+        "wheel:sawblade",
+        "wheel:holo_ring",
+        "spoiler:none",
+        "spoiler:street",
+        "spoiler:gt_wing",
+        "spoiler:ducktail",
+        "spoiler:turbo_blade",
+        "spoiler:f1_triplane",
+        "spoiler:monster_rack",
+        "spoiler:vortex_blades",
+        "spoiler:cyber_wing",
+        "spoiler:bat_fins",
+        "spoiler:jet_thrusters",
+        "spoiler:halo_wing",
+        "spoiler:plasma_arch",
+        "decal:none",
+        "decal:stripes",
+        "decal:bolt",
+        "decal:checkers",
+        "decal:number",
+        "decal:flames",
+        "decal:tribal",
+        "decal:speed",
+        "decal:star",
+        "decal:hex",
+        "decal:tiger_claw",
+        "decal:carbon_stripe",
+        "decal:shark_teeth",
+        "decal:drift_kanji",
+        "decal:circuit_pulse",
+        "decal:cyber_grid",
+        "decal:zodiac_apex",
+        "decal:phoenix",
+        "decal:gold_crest",
+        "trail:smoke",
+        "trail:nitro_blue",
+        "trail:fire",
+        "trail:electric",
+        "trail:sparks",
+        "trail:ice",
+        "trail:toxic",
+        "trail:frost_ice",
+        "trail:emerald_matrix",
+        "trail:sakura_neon",
+        "trail:plasma_violet",
+        "trail:crimson_vortex",
+        "trail:void_lightning",
+        "trail:gold_sparks",
+        "trail:sonic_boom",
+        "trail:hyper_warp",
+        "trail:rainbow"
+      ],
+      "claimedPassTiers": [],
+      "equippedSkin": {
+        "characterId": "fox",
+        "bodyColor": "#F97316"
+      },
+      "equippedCar": {
+        "modelId": "hyperion_x",
+        "bodyColor": "#EF4444",
+        "paintFinish": "gloss",
+        "wheelId": "racing",
+        "rimColor": "#FACC15",
+        "spoilerId": "gt_wing",
+        "decalId": "stripes",
+        "trailId": "nitro_blue"
+      },
+      "isGuest": true,
+      "token": "2d9d369a6358fd66d7c2ff4e6327939794e978123c02472c",
+      "createdAt": "2026-12-08T15:33:17.892Z",
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
+    },
+    "usr_dec54943-5f5": {
+      "id": "usr_dec54943-5f5",
+      "username": "Player_7779",
+      "avatarColor": "#F97316",
+      "level": 1,
+      "xp": 0,
+      "coins": 2000,
+      "wins": 0,
+      "matchesPlayed": 0,
+      "revives": 0,
+      "bestTimes": {},
+      "unlockedCosmetics": [
+        "race",
+        "hatchback_sports",
+        "kart",
+        "sedan_sports",
+        "suv",
+        "police",
+        "truck",
+        "race_future",
+        "vortex_gt",
+        "hyperion_x",
+        "hover_delorean",
+        "fox",
+        "panda",
+        "bunny",
+        "cat",
+        "penguin",
+        "mouse",
+        "koala",
+        "dog",
+        "cow",
+        "frog",
+        "dolphin",
+        "lion",
+        "horse",
+        "wolf",
+        "tiger",
+        "shark",
+        "color:red",
+        "rim:red",
+        "color:blue",
+        "rim:blue",
+        "color:amber",
+        "rim:amber",
+        "color:emerald",
+        "rim:emerald",
+        "color:white",
+        "rim:white",
+        "color:obsidian",
+        "rim:obsidian",
+        "color:pink",
+        "rim:pink",
+        "color:purple",
+        "rim:purple",
+        "color:cyan",
+        "rim:cyan",
+        "color:orange",
+        "rim:orange",
+        "color:mint_cyber",
+        "rim:mint_cyber",
+        "color:crimson_neon",
+        "rim:crimson_neon",
+        "color:lava_magma",
+        "rim:lava_magma",
+        "color:gold_rush",
+        "rim:gold_rush",
+        "color:cosmic_indigo",
+        "rim:cosmic_indigo",
+        "color:emerald_prism",
+        "rim:emerald_prism",
+        "color:violet_hyper",
+        "rim:violet_hyper",
+        "finish:gloss",
+        "finish:metallic",
+        "finish:matte",
+        "finish:camo",
+        "finish:pearlescent",
+        "finish:spectraflame",
+        "finish:chrome",
+        "finish:fire_fade",
+        "finish:neon_carbon",
+        "finish:plasma_wave",
+        "finish:toxic_circuit",
+        "finish:magma_core",
+        "finish:gold_marble",
+        "finish:holo",
+        "finish:prism_holo",
+        "finish:galaxy",
+        "wheel:racing",
+        "wheel:default",
+        "wheel:truck",
+        "wheel:dark",
+        "wheel:aero_disc",
+        "wheel:offroad_spike",
+        "wheel:future",
+        "wheel:sawblade",
+        "wheel:holo_ring",
+        "spoiler:none",
+        "spoiler:street",
+        "spoiler:gt_wing",
+        "spoiler:ducktail",
+        "spoiler:turbo_blade",
+        "spoiler:f1_triplane",
+        "spoiler:monster_rack",
+        "spoiler:vortex_blades",
+        "spoiler:cyber_wing",
+        "spoiler:bat_fins",
+        "spoiler:jet_thrusters",
+        "spoiler:halo_wing",
+        "spoiler:plasma_arch",
+        "decal:none",
+        "decal:stripes",
+        "decal:bolt",
+        "decal:checkers",
+        "decal:number",
+        "decal:flames",
+        "decal:tribal",
+        "decal:speed",
+        "decal:star",
+        "decal:hex",
+        "decal:tiger_claw",
+        "decal:carbon_stripe",
+        "decal:shark_teeth",
+        "decal:drift_kanji",
+        "decal:circuit_pulse",
+        "decal:cyber_grid",
+        "decal:zodiac_apex",
+        "decal:phoenix",
+        "decal:gold_crest",
+        "trail:smoke",
+        "trail:nitro_blue",
+        "trail:fire",
+        "trail:electric",
+        "trail:sparks",
+        "trail:ice",
+        "trail:toxic",
+        "trail:frost_ice",
+        "trail:emerald_matrix",
+        "trail:sakura_neon",
+        "trail:plasma_violet",
+        "trail:crimson_vortex",
+        "trail:void_lightning",
+        "trail:gold_sparks",
+        "trail:sonic_boom",
+        "trail:hyper_warp",
+        "trail:rainbow"
+      ],
+      "claimedPassTiers": [],
+      "equippedSkin": {
+        "characterId": "fox",
+        "bodyColor": "#F97316"
+      },
+      "equippedCar": {
+        "modelId": "hyperion_x",
+        "bodyColor": "#EF4444",
+        "paintFinish": "gloss",
+        "wheelId": "racing",
+        "rimColor": "#FACC15",
+        "spoilerId": "gt_wing",
+        "decalId": "stripes",
+        "trailId": "nitro_blue"
+      },
+      "isGuest": true,
+      "token": "38dfd319180965d5a2b20a7f72798b811bd046a1b174c366",
+      "createdAt": "2026-12-08T15:34:07.617Z",
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
+    },
+    "usr_64a06617-74c": {
+      "id": "usr_64a06617-74c",
+      "username": "Player_9033",
+      "avatarColor": "#8B5CF6",
+      "level": 1,
+      "xp": 0,
+      "coins": 2000,
+      "wins": 0,
+      "matchesPlayed": 0,
+      "revives": 0,
+      "bestTimes": {},
+      "unlockedCosmetics": [
+        "race",
+        "hatchback_sports",
+        "kart",
+        "sedan_sports",
+        "suv",
+        "police",
+        "truck",
+        "race_future",
+        "vortex_gt",
+        "hyperion_x",
+        "hover_delorean",
+        "fox",
+        "panda",
+        "bunny",
+        "cat",
+        "penguin",
+        "mouse",
+        "koala",
+        "dog",
+        "cow",
+        "frog",
+        "dolphin",
+        "lion",
+        "horse",
+        "wolf",
+        "tiger",
+        "shark",
+        "color:red",
+        "rim:red",
+        "color:blue",
+        "rim:blue",
+        "color:amber",
+        "rim:amber",
+        "color:emerald",
+        "rim:emerald",
+        "color:white",
+        "rim:white",
+        "color:obsidian",
+        "rim:obsidian",
+        "color:pink",
+        "rim:pink",
+        "color:purple",
+        "rim:purple",
+        "color:cyan",
+        "rim:cyan",
+        "color:orange",
+        "rim:orange",
+        "color:mint_cyber",
+        "rim:mint_cyber",
+        "color:crimson_neon",
+        "rim:crimson_neon",
+        "color:lava_magma",
+        "rim:lava_magma",
+        "color:gold_rush",
+        "rim:gold_rush",
+        "color:cosmic_indigo",
+        "rim:cosmic_indigo",
+        "color:emerald_prism",
+        "rim:emerald_prism",
+        "color:violet_hyper",
+        "rim:violet_hyper",
+        "finish:gloss",
+        "finish:metallic",
+        "finish:matte",
+        "finish:camo",
+        "finish:pearlescent",
+        "finish:spectraflame",
+        "finish:chrome",
+        "finish:fire_fade",
+        "finish:neon_carbon",
+        "finish:plasma_wave",
+        "finish:toxic_circuit",
+        "finish:magma_core",
+        "finish:gold_marble",
+        "finish:holo",
+        "finish:prism_holo",
+        "finish:galaxy",
+        "wheel:racing",
+        "wheel:default",
+        "wheel:truck",
+        "wheel:dark",
+        "wheel:aero_disc",
+        "wheel:offroad_spike",
+        "wheel:future",
+        "wheel:sawblade",
+        "wheel:holo_ring",
+        "spoiler:none",
+        "spoiler:street",
+        "spoiler:gt_wing",
+        "spoiler:ducktail",
+        "spoiler:turbo_blade",
+        "spoiler:f1_triplane",
+        "spoiler:monster_rack",
+        "spoiler:vortex_blades",
+        "spoiler:cyber_wing",
+        "spoiler:bat_fins",
+        "spoiler:jet_thrusters",
+        "spoiler:halo_wing",
+        "spoiler:plasma_arch",
+        "decal:none",
+        "decal:stripes",
+        "decal:bolt",
+        "decal:checkers",
+        "decal:number",
+        "decal:flames",
+        "decal:tribal",
+        "decal:speed",
+        "decal:star",
+        "decal:hex",
+        "decal:tiger_claw",
+        "decal:carbon_stripe",
+        "decal:shark_teeth",
+        "decal:drift_kanji",
+        "decal:circuit_pulse",
+        "decal:cyber_grid",
+        "decal:zodiac_apex",
+        "decal:phoenix",
+        "decal:gold_crest",
+        "trail:smoke",
+        "trail:nitro_blue",
+        "trail:fire",
+        "trail:electric",
+        "trail:sparks",
+        "trail:ice",
+        "trail:toxic",
+        "trail:frost_ice",
+        "trail:emerald_matrix",
+        "trail:sakura_neon",
+        "trail:plasma_violet",
+        "trail:crimson_vortex",
+        "trail:void_lightning",
+        "trail:gold_sparks",
+        "trail:sonic_boom",
+        "trail:hyper_warp",
+        "trail:rainbow"
+      ],
+      "claimedPassTiers": [],
+      "equippedSkin": {
+        "characterId": "koala",
+        "bodyColor": "#8B5CF6"
+      },
+      "equippedCar": {
+        "modelId": "kart",
+        "bodyColor": "#EF4444",
+        "paintFinish": "gloss",
+        "wheelId": "racing",
+        "rimColor": "#FACC15",
+        "spoilerId": "gt_wing",
+        "decalId": "stripes",
+        "trailId": "nitro_blue"
+      },
+      "isGuest": true,
+      "token": "4e0e5836ddfdb20214dd5e505af1a9ea81851cf3dae24e72",
+      "createdAt": "2026-12-08T21:41:21.793Z",
+      "testCoins2000Granted": true,
+      "defaultHyperionApplied": true
     }
   },
   "leaderboards": [],

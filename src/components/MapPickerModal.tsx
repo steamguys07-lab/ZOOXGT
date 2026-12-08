@@ -42,12 +42,20 @@ export const CIRCUIT_TRACK_META: Record<CircuitTrackId, CircuitTrackMeta> = {
     gradient: 'linear-gradient(135deg, #FF7EB6 0%, #7A3CFF 100%)',
     accentColor: '#FF7EB6',
   },
+  rally: {
+    id: 'rally',
+    name: 'Mountain Descent',
+    subtitle: 'Discesa alpina punto-a-punto, tornanti & sterrato',
+    gradient: 'linear-gradient(135deg, #475569 0%, #1E293B 100%)',
+    accentColor: '#E8532A',
+  },
 };
 
 export const CIRCUIT_TRACK_LIST: CircuitTrackMeta[] = [
   CIRCUIT_TRACK_META.classic,
   CIRCUIT_TRACK_META.ring,
   CIRCUIT_TRACK_META.candy,
+  CIRCUIT_TRACK_META.rally,
 ];
 
 interface MapPickerModalProps {

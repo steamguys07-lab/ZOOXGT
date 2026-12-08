@@ -39,7 +39,7 @@ export interface TrackRampDef {
 
 export interface TrackObstacleProp {
   id: string;
-  kind: 'bumper_pillar' | 'crate_pile' | 'cone_cluster';
+  kind: 'bumper_pillar' | 'crate_pile' | 'cone_cluster' | 'rock_boulder';
   pos: Vec3;
   radius: number;
   moveAxis?: 'x' | 'z';

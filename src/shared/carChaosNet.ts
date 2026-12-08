@@ -518,7 +518,7 @@ export function decodeCarChaosWireSnapshot(
       carHp: pl.carHp ?? 100,
       destroyed: (pl.carDestroyedTimer ?? 0) > 0,
       carModelId: pl.carConfig?.modelId || DEFAULT_CAR_CONFIG.modelId,
-      bodyColor: pl.carConfig?.bodyColor || '#EF4444',
+      bodyColor: pl.carConfig?.bodyColor || DEFAULT_CAR_CONFIG.bodyColor,
       carConfig: pl.carConfig,
       skin: pl.skin,
     }));

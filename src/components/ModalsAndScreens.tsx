@@ -14,6 +14,7 @@ import {
 import { soundEngine } from '../game/audio.ts';
 import { api, getConfiguredServerUrl, setConfiguredServerUrl } from '../services/api.ts';
 import {
+  CarCameraMode,
   DriveControlStyle,
   getAnimalDef,
   GraphicsQuality,
@@ -364,10 +365,12 @@ export const SettingsScreen: React.FC<{
   controlScale: number;
   driveControl: DriveControlStyle;
   carCamScale: number;
+  carCamMode: CarCameraMode;
   onQualityChange: (q: GraphicsQuality) => void;
   onControlScaleChange: (s: number) => void;
   onDriveControlChange: (d: DriveControlStyle) => void;
   onCarCamScaleChange: (s: number) => void;
+  onCarCamModeChange: (m: CarCameraMode) => void;
   onOpenControlEditor: () => void;
   onBack: () => void;
 }> = ({
@@ -375,10 +378,12 @@ export const SettingsScreen: React.FC<{
   controlScale,
   driveControl,
   carCamScale,
+  carCamMode,
   onQualityChange,
   onControlScaleChange,
   onDriveControlChange,
   onCarCamScaleChange,
+  onCarCamModeChange,
   onOpenControlEditor,
   onBack,
 }) => {
@@ -534,23 +539,23 @@ export const SettingsScreen: React.FC<{
                     Visuale Macchina (Gameplay)
                   </span>
                   <span className="font-mono-num text-amber-300">
-                    {Math.round(carCamScale * 100)}%
+                    {carCamMode === 'hood' ? 'Cofano' : `${Math.round(carCamScale * 100)}%`}
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0.8}
+                  min={0.65}
                   max={1.4}
                   step={0.01}
                   value={carCamScale}
                   onChange={(e) => onCarCamScaleChange(Number(e.target.value))}
                   className="w-full accent-sky-400"
                 />
-                <div className="grid grid-cols-3 gap-1.5 mt-2 compact-h:mt-1">
+                <div className="grid grid-cols-4 gap-1.5 mt-2 compact-h:mt-1">
                   {(
                     [
-                      [0.8, 'Vicina'],
-                      [1.0, 'Normale'],
+                      [0.65, 'Vicina'],
+                      [0.8, 'Normale'],
                       [1.28, 'Ampia'],
                     ] as [number, string][]
                   ).map(([val, lbl]) => (
@@ -559,7 +564,7 @@ export const SettingsScreen: React.FC<{
                       type="button"
                       onClick={() => onCarCamScaleChange(val)}
                       className={`game-btn py-1.5 compact-h:py-1 rounded-lg font-display text-[11px] compact-h:text-[10px] font-extrabold text-stroke-sm ${
-                        Math.abs(carCamScale - val) <= 0.04
+                        carCamMode === 'chase' && Math.abs(carCamScale - val) <= 0.04
                           ? 'game-btn-yellow'
                           : 'bg-[#06133A]/85 text-white'
                       }`}
@@ -567,6 +572,17 @@ export const SettingsScreen: React.FC<{
                       {lbl}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => onCarCamModeChange('hood')}
+                    className={`game-btn py-1.5 compact-h:py-1 rounded-lg font-display text-[11px] compact-h:text-[10px] font-extrabold text-stroke-sm ${
+                      carCamMode === 'hood'
+                        ? 'game-btn-yellow'
+                        : 'bg-[#06133A]/85 text-white'
+                    }`}
+                  >
+                    Cofano
+                  </button>
                 </div>
               </div>
             </div>

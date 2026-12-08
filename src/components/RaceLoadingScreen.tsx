@@ -15,7 +15,10 @@ import {
 } from '@babylonjs/core';
 import { X } from 'lucide-react';
 import { BabylonCarRig, buildBabylonCarRig } from '../game/babylonCarRig.ts';
-import { preloadAnimalGlb } from '../game/babylonAnimalCharacter.ts';
+import {
+  areAnimalRigTexturesReady,
+  preloadAnimalGlb,
+} from '../game/babylonAnimalCharacter.ts';
 import {
   createCarContactShadowMaterial,
   createCarContactShadowMesh,
@@ -55,6 +58,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(visible);
+  const [stageVisible, setStageVisible] = useState(false);
   const [visualProgress, setVisualProgress] = useState(visible ? 8 : 100);
   const onStageReadyRef = useRef(onStageReady);
   onStageReadyRef.current = onStageReady;
@@ -80,6 +84,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
   useEffect(() => {
     if (visible) {
       setMounted(true);
+      setStageVisible(false);
       setVisualProgress(8);
       return;
     }
@@ -282,7 +287,6 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
     });
 
     engine.resize();
-    scene.render();
 
     let disposed = false;
     let notifiedStageReady = false;
@@ -291,20 +295,47 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
     const notifyStageReady = () => {
       if (notifiedStageReady || disposed) return;
       notifiedStageReady = true;
+      setStageVisible(true);
       onStageReadyRef.current?.();
     };
 
     const driverReady = rig.driverRig?.readyPromise ?? Promise.resolve();
-    void Promise.race([
-      Promise.all([
+    const prepareFastStageAsync = async () => {
+      await Promise.race([
         driverReady.catch(() => undefined),
-        scene.whenReadyAsync(true).catch(() => undefined),
-      ]),
-      new Promise<void>((res) => window.setTimeout(res, 220)),
-    ]).then(() => {
+        new Promise<void>((res) => window.setTimeout(res, 450)),
+      ]);
+      if (disposed || scene.isDisposed) return;
+      if (rig.driverRig && !areAnimalRigTexturesReady(rig.driverRig)) {
+        await new Promise<void>((res) => window.setTimeout(res, 60));
+      }
+    };
+
+    void prepareFastStageAsync().then(() => {
       if (disposed || scene.isDisposed) return;
       engine?.resize();
       syncFraming();
+      rig.updateState({
+        speed: 36,
+        steer: 0,
+        drifting: false,
+        turboTimer: 0.45,
+        shieldTimer: 0,
+        hitTimer: 0,
+        repairTimer: 0,
+        destroyedTimer: 0,
+        invulnTimer: 0,
+        time: 0.016,
+        dt: 0.016,
+        pitch: -0.012,
+        roll: 0,
+        suspOffset: 0,
+        slipRatio: 0,
+        hpRatio: 1,
+        braking: false,
+        throttle: 1,
+      });
+      scene.render();
       readyToNotify = true;
     });
 
@@ -440,8 +471,13 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
         <div className="zoox-streak zoox-streak-delay-3 absolute bottom-[16%] left-[-40%] w-[60%] h-1.5 rounded-full bg-gradient-to-r from-transparent via-yellow-300 to-transparent" />
       </div>
 
-      {/* Live 3D Equipped Running Car Stage (Side-Front Angle) */}
-      <div ref={stageRef} className="pointer-events-none absolute inset-0 w-full h-full" />
+      {/* Live 3D Equipped Running Car Stage (Side-Front Angle, fades in once 100% loaded) */}
+      <div
+        ref={stageRef}
+        className={`pointer-events-none absolute inset-0 w-full h-full transition-opacity duration-150 ${
+          stageVisible ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
 
       {/* Top-Right Cancel & Exit Button Only */}
       <div className="relative z-10 pt-safe px-safe px-3 sm:px-5 pt-2 flex justify-end">

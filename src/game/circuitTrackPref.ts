@@ -7,6 +7,7 @@ export function getPreferredCircuitTrack(): CircuitTrackId {
     const val = localStorage.getItem(KEY);
     if (val === 'ring') return 'ring';
     if (val === 'candy') return 'candy';
+    if (val === 'rally') return 'rally';
     return 'classic';
   } catch {
     return 'classic';

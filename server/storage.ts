@@ -37,6 +37,7 @@ interface StoredUser extends PlayerProfile {
   createdAt: string;
   testCoins2000Granted?: boolean;
   defaultHyperionApplied?: boolean;
+  defaultBlackSpectraflameApplied?: boolean;
 }
 
 interface StoredFriendRequest {
@@ -239,6 +240,22 @@ class StorageService {
                 u.equippedCar = { ...u.equippedCar, modelId: DEFAULT_CAR_CONFIG.modelId };
               }
               u.defaultHyperionApplied = true;
+              migrated = true;
+            }
+            if (!u.defaultBlackSpectraflameApplied) {
+              if (
+                u.equippedCar.bodyColor.toUpperCase() === '#EF4444' &&
+                u.equippedCar.paintFinish === 'gloss' &&
+                u.equippedCar.decalId === 'stripes'
+              ) {
+                u.equippedCar = {
+                  ...u.equippedCar,
+                  bodyColor: DEFAULT_CAR_CONFIG.bodyColor,
+                  paintFinish: DEFAULT_CAR_CONFIG.paintFinish,
+                  decalId: DEFAULT_CAR_CONFIG.decalId,
+                };
+              }
+              u.defaultBlackSpectraflameApplied = true;
               migrated = true;
             }
             u.avatarColor = u.equippedSkin.bodyColor;

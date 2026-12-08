@@ -70,6 +70,9 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
     } else if (trackId === 'candy') {
       camera.position.set(-18, 14.5, 44);
       camera.setTarget(new Vector3(28, 4.5, -160));
+    } else if (trackId === 'rally') {
+      camera.position.set(-16, 549, -955);
+      camera.setTarget(new Vector3(20, 536, -825));
     } else {
       camera.position.set(-19, 15.5, 42);
       camera.setTarget(new Vector3(44, 4.0, -210));
@@ -113,7 +116,7 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
         trackId,
         weather: 'sunny',
         timeOfDay: 'day',
-        totalLaps: 3,
+        totalLaps: trackId === 'rally' ? 1 : 3,
         timeRemainingMs: 180000,
         finishCountdownMs: null,
         winnerPlayerId: null,
@@ -205,7 +208,7 @@ export function useTrackPreview(trackId: CircuitTrackId): string | null {
           setSrc(url);
         }
         if (!cancelled && !previewCapturePaused) {
-          const others: CircuitTrackId[] = (['classic', 'ring', 'candy'] as CircuitTrackId[]).filter(
+          const others: CircuitTrackId[] = (['classic', 'ring', 'candy', 'rally'] as CircuitTrackId[]).filter(
             (id) => id !== trackId && !previewCache.has(id),
           );
           others.forEach((other, idx) => {

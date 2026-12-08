@@ -23,8 +23,8 @@ import {
   TrackSample,
   projectToCircuit,
 } from '../shared/candyMap.ts';
-import { makeMudTrapTexture, makeOilSlickTexture } from './babylonCircuitWorld.ts';
-import { buildCandyScenery } from './candyScenery.ts';
+import { createFrameBudget, makeMudTrapTexture, makeOilSlickTexture } from './babylonCircuitWorld.ts';
+import { buildCandySceneryAsync } from './candyScenery.ts';
 import type {
   CarChaosMatchState,
   CarPowerupKind,
@@ -272,17 +272,26 @@ export class BabylonCandyWorldBuilder {
   private windParticleCount = 0;
   private windSeeds: Float32Array | null = null;
 
-  public buildCircuitWorld(
+  public async buildCircuitWorldAsync(
     scene: Scene,
     quality: GraphicsQuality,
     isSoftwareGl: boolean,
     _shadowGen?: ShadowGenerator | null,
-    envOptions?: { weather?: CircuitWeather; timeOfDay?: CircuitTimeOfDay },
-  ): void {
+    envOptions?: {
+      weather?: CircuitWeather;
+      timeOfDay?: CircuitTimeOfDay;
+      budgetMs?: number;
+      isCancelled?: () => boolean;
+      onProgress?: (pct: number) => void;
+    },
+  ): Promise<void> {
     this.dispose(scene);
     this.sceneRef = scene;
     const weather: CircuitWeather = envOptions?.weather ?? 'sunny';
     const timeOfDay: CircuitTimeOfDay = envOptions?.timeOfDay ?? 'day';
+    const isCancelled = envOptions?.isCancelled;
+    const onProgress = envOptions?.onProgress;
+    const checkpoint = createFrameBudget(envOptions?.budgetMs ?? 7, () => Boolean(isCancelled?.() || scene.isDisposed));
     this.activeWeather = weather;
     this.activeTimeOfDay = timeOfDay;
     this.stormFlashStrength = 0;
@@ -427,7 +436,7 @@ export class BabylonCandyWorldBuilder {
     const isDimLights = timeOfDay === 'night' || timeOfDay === 'sunset' || weather === 'storm' || weather === 'foggy';
 
     // Candy World static scenery (road, curbs, barriers, tunnels, donut gates, props, hills, sky decor)
-    const candy = buildCandyScenery({
+    const candy = await buildCandySceneryAsync({
       scene,
       quality,
       isLow,
@@ -440,7 +449,13 @@ export class BabylonCandyWorldBuilder {
       mats: this.mats,
       textures: this.textures,
       makeSurfaceMat,
+      checkpoint,
+      onProgress,
     });
+    if (!candy || isCancelled?.() || scene.isDisposed) {
+      this.dispose(scene);
+      return;
+    }
     this.boostTexRef = candy.boostTex;
     this.boostPadMeshes = candy.boostPadMeshes;
     this.gantryLightMeshes = candy.gantryLightMeshes;
@@ -701,24 +716,7 @@ export class BabylonCandyWorldBuilder {
     } finally {
       scene.blockMaterialDirtyMechanism = prevBlockDirty;
     }
-  }
-
-  public async buildCircuitWorldAsync(
-    scene: Scene,
-    quality: GraphicsQuality,
-    isSoftwareGl: boolean,
-    shadowGen?: ShadowGenerator | null,
-    envOptions?: {
-      weather?: CircuitWeather;
-      timeOfDay?: CircuitTimeOfDay;
-      budgetMs?: number;
-      isCancelled?: () => boolean;
-      onProgress?: (pct: number) => void;
-    },
-  ): Promise<void> {
-    if (envOptions?.isCancelled?.()) return;
-    this.buildCircuitWorld(scene, quality, isSoftwareGl, shadowGen, envOptions);
-    envOptions?.onProgress?.(100);
+    onProgress?.(48);
   }
 
   public triggerFinishCelebration(rank = 1): void {
@@ -1010,14 +1008,11 @@ export class BabylonCandyWorldBuilder {
     itemBoxes: CarChaosMatchState['itemBoxes'],
     isCancelled?: () => boolean,
   ): Promise<void> {
-    if (isCancelled?.()) return;
-    this.prebuildPowerupPool(itemBoxes);
-  }
-
-  public prebuildPowerupPool(itemBoxes: CarChaosMatchState['itemBoxes']): void {
     const scene = this.sceneRef;
     if (!scene || scene.isDisposed || !itemBoxes || itemBoxes.length === 0) return;
+    const checkpoint = createFrameBudget(10, () => Boolean(isCancelled?.() || scene.isDisposed));
     for (const box of itemBoxes) {
+      if (isCancelled?.() || scene.isDisposed) return;
       if (this.itemBoxPool.has(box.id)) continue;
       const root = new TransformNode(`ibox_root_${box.id}`, scene);
       const spinner = new TransformNode(`ibox_spin_${box.id}`, scene);
@@ -1030,6 +1025,7 @@ export class BabylonCandyWorldBuilder {
       ring.parent = root;
       const models = this.createPowerupModels(box.id, spinner, scene);
       this.itemBoxPool.set(box.id, { root, spinner, ring, models });
+      if (await checkpoint()) return;
     }
   }
 

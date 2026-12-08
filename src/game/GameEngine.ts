@@ -18,19 +18,21 @@ import {
 import {
   CAR_FIXED_DT,
   CarChaosWorld,
-  INTRO_CAR_STEP_SEC,
-  INTRO_LINEUP_PHASE_SEC,
-  INTRO_TRACK_PHASE_SEC,
   driveCarChaosBots,
   getBotCarModelForDifficulty,
+  getCarChaosIntroTiming,
 } from '../shared/carChaosSim.ts';
 import {
   CIRCUIT_FINISH_SAMPLE_IDX,
+  CIRCUIT_POINT_TO_POINT,
   CIRCUIT_SAMPLES,
+  CIRCUIT_TRACK_ID,
+  getStartGridSlot,
   isForkJunctionOpen,
   projectToCircuit,
   setCircuitTrack,
 } from '../shared/trackMap.ts';
+import { evaluateMapIntroCinematic } from './introCinematic.ts';
 import { getPreferredCircuitTrack } from './circuitTrackPref.ts';
 import {
   COMPLEX_BOT_WAYPOINTS,
@@ -58,6 +60,7 @@ import {
   BotDifficulty,
   CarBombKind,
   CarBombState,
+  CarCameraMode,
   CarChaosKnockoutIntervalSec,
   CarChaosRaceFormat,
   CarConfig,
@@ -171,6 +174,23 @@ interface BotNavState {
   wanderTimer: number;
   targetSpotId?: string;
 }
+
+const HOOD_CAM_MOUNTS: Record<
+  CarModelId,
+  { z: number; y: number; lookAhead: number; lookDropY: number }
+> = {
+  race: { z: 0.30, y: 0.72, lookAhead: 12, lookDropY: 2.05 },
+  race_future: { z: 0.46, y: 0.84, lookAhead: 12, lookDropY: 2.05 },
+  vortex_gt: { z: 0.46, y: 0.84, lookAhead: 12, lookDropY: 2.05 },
+  hyperion_x: { z: 0.42, y: 0.92, lookAhead: 12, lookDropY: 2.05 },
+  hover_delorean: { z: 0.46, y: 0.84, lookAhead: 12, lookDropY: 2.05 },
+  sedan_sports: { z: 0.42, y: 0.90, lookAhead: 12, lookDropY: 2.05 },
+  hatchback_sports: { z: 0.42, y: 0.98, lookAhead: 12, lookDropY: 2.05 },
+  police: { z: 0.40, y: 0.98, lookAhead: 12, lookDropY: 2.05 },
+  suv: { z: 0.48, y: 1.24, lookAhead: 12, lookDropY: 2.15 },
+  truck: { z: 0.38, y: 1.54, lookAhead: 12, lookDropY: 2.25 },
+  kart: { z: 0.36, y: 0.80, lookAhead: 12, lookDropY: 2.05 },
+};
 
 export class GameEngine {
   private container: HTMLElement;
@@ -341,7 +361,8 @@ export class GameEngine {
   private carCamYawSmooth = Math.PI;
   private carCamUserYawSmooth = 0;
   private carCamUserPitchSmooth = 0;
-  private carCamScale = 1.0;
+  private carCamScale = 0.8;
+  private carCamMode: CarCameraMode = 'chase';
   private cameraPosSmooth = new Vector3(0, 12, 10);
   private cameraLookSmooth = new Vector3(0, 1.0, 0);
   private hudThrottle = 0;
@@ -355,6 +376,10 @@ export class GameEngine {
   private introBrakeTriggered = new Set<number>();
   private introLastShotKey = '';
   private introFinalCamSeeded = false;
+  private introFogSaved = false;
+  private introBaseFogStart = 0;
+  private introBaseFogEnd = 0;
+  private introBaseFogDensity = 0;
   private lastCountdownSpoken = -1;
   private lastMatchStatus: MatchSnapshot['status'] | null = null;
   private lastHudStatus: MatchSnapshot['status'] | null = null;
@@ -363,6 +388,8 @@ export class GameEngine {
   private finishCamPhase: 'none' | 'arrival' | 'spectate' = 'none';
   private sceneReady = false;
   private prewarmToken = 0;
+  private loadingStageReadyFlag = false;
+  private loadingStageReadyResolvers: Array<() => void> = [];
 
   constructor(
     container: HTMLElement,
@@ -493,7 +520,7 @@ export class GameEngine {
   }
 
   public setCarCameraScale(scale: number): number {
-    const clamped = Number.isFinite(scale) ? Math.min(1.4, Math.max(0.8, scale)) : 1.0;
+    const clamped = Number.isFinite(scale) ? Math.min(1.4, Math.max(0.65, scale)) : 0.8;
     this.carCamScale = Math.round(clamped * 100) / 100;
     return this.carCamScale;
   }
@@ -502,17 +529,40 @@ export class GameEngine {
     return this.carCamScale;
   }
 
-  public cycleCarCameraZoom(): { scale: number; label: string } {
-    const presets = [0.8, 1.0, 1.28] as const;
-    const next = presets.find((p) => p > this.carCamScale + 0.04) ?? presets[0];
-    this.carCamScale = next;
-    return { scale: this.carCamScale, label: this.getCarCameraZoomLabel() };
+  public setCarCameraMode(mode: CarCameraMode): CarCameraMode {
+    this.carCamMode = mode === 'hood' ? 'hood' : 'chase';
+    return this.carCamMode;
+  }
+
+  public getCarCameraMode(): CarCameraMode {
+    return this.carCamMode;
+  }
+
+  public cycleCarCameraZoom(): { mode: CarCameraMode; scale: number; label: string } {
+    if (this.carCamMode === 'hood') {
+      this.carCamMode = 'chase';
+      this.carCamScale = 0.65;
+    } else if (this.carCamScale < 0.72) {
+      this.carCamMode = 'chase';
+      this.carCamScale = 0.8;
+    } else if (this.carCamScale < 1.08) {
+      this.carCamMode = 'chase';
+      this.carCamScale = 1.28;
+    } else {
+      this.carCamMode = 'hood';
+    }
+    return {
+      mode: this.carCamMode,
+      scale: this.carCamScale,
+      label: this.getCarCameraZoomLabel(),
+    };
   }
 
   public getCarCameraZoomLabel(): string {
+    if (this.carCamMode === 'hood') return 'Cofano';
     const s = this.carCamScale;
-    if (Math.abs(s - 0.8) <= 0.04) return 'Vicina';
-    if (Math.abs(s - 1.0) <= 0.04) return 'Normale';
+    if (Math.abs(s - 0.65) <= 0.04) return 'Vicina';
+    if (Math.abs(s - 0.8) <= 0.04) return 'Normale';
     if (Math.abs(s - 1.28) <= 0.04) return 'Ampia';
     return `${Math.round(s * 100)}%`;
   }
@@ -937,7 +987,21 @@ export class GameEngine {
         this.updateCarContactShadow(entry, p.grounded, p.carPitch ?? 0);
       }
     }
+    this.restoreIntroFog();
+    const localPl = snap.players.find((pl) => pl.playerId === this.localPlayerId) || snap.players[0];
+    if (localPl) {
+      this.carCamYawSmooth = localPl.yaw;
+      this.introFinalCamSeeded = true;
+    }
     this.callbacks.onHudUpdate?.(snap, this.localPlayerId);
+  }
+
+  private restoreIntroFog(): void {
+    if (!this.introFogSaved) return;
+    this.scene.fogStart = this.introBaseFogStart;
+    this.scene.fogEnd = this.introBaseFogEnd;
+    this.scene.fogDensity = this.introBaseFogDensity;
+    this.introFogSaved = false;
   }
 
   public startMultiplayerMatch(
@@ -2080,13 +2144,14 @@ export class GameEngine {
       const weather = carChaosMeta?.weather ?? DEFAULT_CARCHAOS_SETTINGS.weather;
       const timeOfDay = carChaosMeta?.timeOfDay ?? DEFAULT_CARCHAOS_SETTINGS.timeOfDay;
       setCircuitTrack(carChaosMeta?.trackId ?? this.carChaosSim?.trackId ?? 'classic');
-      this.camera.maxZ = 1550;
+      this.camera.maxZ = 6500;
       this.hemiLight.intensity = 1.38;
       this.hemiLight.diffuse = Color3.FromHexString('#F0F9FF');
       this.hemiLight.groundColor = Color3.FromHexString('#4D7C0F');
       this.keyLight.intensity = 2.45;
       this.keyLight.diffuse = Color3.FromHexString('#FEF3C7');
       this.rimLight.intensity = 0.72;
+      const mobile = isMobileDevice();
       await this.circuitBuilder.buildCircuitWorldAsync(
         this.scene,
         this.quality,
@@ -2095,7 +2160,7 @@ export class GameEngine {
         {
           weather,
           timeOfDay,
-          budgetMs: 22,
+          budgetMs: mobile ? 7 : 18,
           isCancelled: () => this.disposed || token !== this.prewarmToken,
           onProgress: (pct) => this.callbacks.onLoadProgress?.(pct),
         },
@@ -2128,9 +2193,36 @@ export class GameEngine {
     });
   }
 
+  public notifyLoadingStageReady(): void {
+    this.loadingStageReadyFlag = true;
+    const resolvers = this.loadingStageReadyResolvers.splice(0);
+    for (const resolve of resolvers) {
+      resolve();
+    }
+  }
+
+  private waitLoadingStageReady(maxWaitMs = 950): Promise<void> {
+    if (this.loadingStageReadyFlag) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      this.loadingStageReadyResolvers.push(finish);
+      window.setTimeout(finish, maxWaitMs);
+    });
+  }
+
   private async prepareMatchSceneAsync(worldId: WorldId): Promise<void> {
     const token = ++this.prewarmToken;
     this.sceneReady = false;
+    this.callbacks.onLoadProgress?.(14);
+    await this.waitLoadingStageReady(1800);
+    if (this.disposed || token !== this.prewarmToken) return;
+    await this.nextAnimFrame();
+    if (this.disposed || token !== this.prewarmToken) return;
     this.callbacks.onLoadProgress?.(20);
     await this.buildWorldSceneAsync(worldId, token);
     if (this.disposed || token !== this.prewarmToken) return;
@@ -2159,7 +2251,9 @@ export class GameEngine {
     if (initSnap) {
       this.cacheCosmeticsFromSnap(initSnap);
       if (worldId === 'circuit') {
-        const finSample = CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX];
+        const finSample = CIRCUIT_POINT_TO_POINT
+          ? projectToCircuit(getStartGridSlot(0).pos.x, getStartGridSlot(0).pos.z, false).sample
+          : CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX];
         this.cameraPosSmooth.set(
           finSample.pos.x - finSample.right.x * 15 - finSample.dir.x * 14,
           finSample.pos.y + 9.2,
@@ -2218,7 +2312,8 @@ export class GameEngine {
           if (p.skin?.characterId) {
             assetWarmupPromises.push(preloadAnimalGlb(p.skin.characterId));
           }
-          if (performance.now() - rigSliceStart >= 22) {
+          const rigBudgetMs = isMobileDevice() ? 7 : 20;
+          if (performance.now() - rigSliceStart >= rigBudgetMs) {
             this.callbacks.onLoadProgress?.(48 + Math.round(((i + 1) / totalPlayers) * 28));
             await this.nextAnimFrame();
             rigSliceStart = performance.now();
@@ -2248,12 +2343,12 @@ export class GameEngine {
     if (assetWarmupPromises.length > 0) {
       await Promise.race([
         Promise.all(assetWarmupPromises),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 300)),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1400)),
       ]);
       if (this.disposed || token !== this.prewarmToken) return;
     }
 
-    // Pre-compile unique material/mesh shaders in small ~5ms slices so scene.render() does not freeze the loading car
+    // Pre-compile unique material/mesh shaders in small slices so scene.render() does not freeze the loading car
     const compiledKeys = new Set<string>();
     const compilePairs: { mat: Material; mesh: AbstractMesh; useInstances: boolean }[] = [];
     for (const mesh of this.scene.meshes) {
@@ -2267,8 +2362,10 @@ export class GameEngine {
       compilePairs.push({ mat, mesh, useInstances });
     }
 
+    const mobileMode = isMobileDevice();
     let sliceStart = performance.now();
-    const batchSize = 16;
+    const batchSize = mobileMode ? 6 : 16;
+    const shaderSliceMs = mobileMode ? 7 : 18;
     for (let ci = 0; ci < compilePairs.length; ci += batchSize) {
       if (this.disposed || token !== this.prewarmToken) return;
       const chunk = compilePairs.slice(ci, ci + batchSize);
@@ -2278,7 +2375,7 @@ export class GameEngine {
         ),
       );
       if (this.disposed || token !== this.prewarmToken) return;
-      if (performance.now() - sliceStart >= 20) {
+      if (performance.now() - sliceStart >= shaderSliceMs) {
         this.callbacks.onLoadProgress?.(
           83 + Math.round((Math.min(compilePairs.length, ci + batchSize) / Math.max(1, compilePairs.length)) * 13),
         );
@@ -2289,7 +2386,7 @@ export class GameEngine {
     if (this.disposed || token !== this.prewarmToken) return;
 
     const timeoutPromise = new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 250);
+      window.setTimeout(resolve, 450);
     });
 
     this.callbacks.onLoadProgress?.(96);
@@ -2315,6 +2412,8 @@ export class GameEngine {
   }
 
   private clearMatch(): void {
+    this.loadingStageReadyFlag = false;
+    this.loadingStageReadyResolvers.length = 0;
     soundEngine.stopCarEngine();
     for (const entry of this.characterRigs.values()) {
       entry.rig.dispose();
@@ -2399,6 +2498,7 @@ export class GameEngine {
     this.introBrakeTriggered.clear();
     this.introLastShotKey = '';
     this.introFinalCamSeeded = false;
+    this.restoreIntroFog();
     this.lastCountdownSpoken = -1;
     this.lastMatchStatus = null;
     this.lastHudStatus = null;
@@ -2620,16 +2720,15 @@ export class GameEngine {
         if (!recentLocalWallFx) {
           if (isLocal) {
             soundEngine.playCarCollision();
-            this.carCamHitShake = Math.max(this.carCamHitShake, 0.55);
+            this.carCamHitShake = Math.max(this.carCamHitShake, 0.24);
           }
           const wPos = ev.pos || this.resolveCarEventPos(ev);
           if (wPos) {
-            this.spawnExplosion(wPos, 'collision');
-            this.spawnBurst(wPos, '#FACC15', 10);
-            this.spawnBurst(wPos, '#FFFFFF', 6);
+            this.spawnBurst(wPos, '#FDE68A', 4);
+            this.spawnBurst(wPos, '#CBD5E1', 3);
           }
           const hitRig = ev.playerId ? this.carRigs.get(ev.playerId) : undefined;
-          if (hitRig) hitRig.rig.suspDip = -0.09;
+          if (hitRig) hitRig.rig.suspDip = -0.04;
         }
       } else if (ev.type === 'car_collision') {
         const involvesLocal =
@@ -2642,18 +2741,17 @@ export class GameEngine {
           performance.now() - (this.localColFxCooldown.get(partnerId!) ?? 0) < 420;
         if (involvesLocal && !recentLocalFx) {
           soundEngine.playCarCollision();
-          this.carCamHitShake = Math.max(this.carCamHitShake, 0.52);
+          this.carCamHitShake = Math.max(this.carCamHitShake, 0.22);
         }
         if (ev.pos && !recentLocalFx) {
-          this.spawnExplosion(ev.pos, 'collision');
-          this.spawnBurst(ev.pos, '#FACC15', 10);
-          this.spawnBurst(ev.pos, '#FFFFFF', 6);
+          this.spawnBurst(ev.pos, '#FDE68A', 4);
+          this.spawnBurst(ev.pos, '#CBD5E1', 3);
         }
         if (!recentLocalFx) {
           const rigA = ev.playerId ? this.carRigs.get(ev.playerId) : undefined;
           const rigB = ev.targetId ? this.carRigs.get(ev.targetId) : undefined;
-          if (rigA) rigA.rig.suspDip = -0.08;
-          if (rigB) rigB.rig.suspDip = -0.08;
+          if (rigA) rigA.rig.suspDip = -0.04;
+          if (rigB) rigB.rig.suspDip = -0.04;
         }
       } else if (ev.type === 'car_lap') {
         if (ev.playerId === this.localPlayerId) soundEngine.playCarLap();
@@ -2908,17 +3006,16 @@ export class GameEngine {
               for (const imp of impacts) {
                 if (imp.kind === 'wall') {
                   const lastWallFx = this.localColFxCooldown.get('__wall__') ?? 0;
-                  if (now - lastWallFx > 260) {
+                  if (now - lastWallFx > 280) {
                     this.localColFxCooldown.set('__wall__', now);
                     soundEngine.playCarCollision();
-                    this.spawnExplosion(imp.pos, 'collision');
-                    this.spawnBurst(imp.pos, '#FACC15', 10);
-                    this.spawnBurst(imp.pos, '#FFFFFF', 6);
+                    this.spawnBurst(imp.pos, '#FDE68A', 4);
+                    this.spawnBurst(imp.pos, '#CBD5E1', 3);
                     const localRig = this.carRigs.get(this.localPlayerId);
-                    if (localRig) localRig.rig.suspDip = -0.09;
+                    if (localRig) localRig.rig.suspDip = -0.04;
                     this.carCamHitShake = Math.max(
                       this.carCamHitShake,
-                      Math.min(0.85, imp.intensity * 0.08),
+                      Math.min(0.28, imp.intensity * 0.03),
                     );
                   }
                 } else if (imp.kind === 'car') {
@@ -2927,22 +3024,21 @@ export class GameEngine {
                       ? this.slotToPlayerId.get(imp.slot) ?? `slot_${imp.slot}`
                       : '__car__';
                   const lastFx = this.localColFxCooldown.get(partnerId) ?? 0;
-                  if (now - lastFx > 300) {
+                  if (now - lastFx > 320) {
                     this.localColFxCooldown.set(partnerId, now);
                     soundEngine.playCarCollision();
-                    this.spawnExplosion(imp.pos, 'collision');
-                    this.spawnBurst(imp.pos, '#FACC15', 10);
-                    this.spawnBurst(imp.pos, '#FFFFFF', 6);
+                    this.spawnBurst(imp.pos, '#FDE68A', 4);
+                    this.spawnBurst(imp.pos, '#CBD5E1', 3);
                     const localRig = this.carRigs.get(this.localPlayerId);
-                    if (localRig) localRig.rig.suspDip = -0.085;
+                    if (localRig) localRig.rig.suspDip = -0.04;
                     const partnerRig = this.carRigs.get(partnerId);
-                    if (partnerRig) partnerRig.rig.suspDip = -0.085;
+                    if (partnerRig) partnerRig.rig.suspDip = -0.04;
                     this.carCamHitShake = Math.max(
                       this.carCamHitShake,
-                      Math.min(0.85, imp.intensity * 0.085),
+                      Math.min(0.28, imp.intensity * 0.03),
                     );
-                    if (imp.intensity > 3.8) {
-                      this.localHitPulseUntil = performance.now() + 260;
+                    if (imp.intensity > 8.5) {
+                      this.localHitPulseUntil = performance.now() + 140;
                     }
                   }
                 } else if (imp.kind === 'jump') {
@@ -3218,38 +3314,79 @@ export class GameEngine {
         }
 
         if (isIntro) {
-          const orderIdx = introSlotOrder.get(p.playerId) ?? 0;
-          const carStart = INTRO_TRACK_PHASE_SEC + orderIdx * INTRO_CAR_STEP_SEC;
-          const carEnd = carStart + INTRO_CAR_STEP_SEC;
+          const introTrackId =
+            this.carChaosSim?.trackId ?? snap.carChaos?.trackId ?? CIRCUIT_TRACK_ID;
+          const introTiming = getCarChaosIntroTiming(introTrackId);
+          const arrivalStart = introTiming.mapCinematicSec;
+          const arrivalEnd = arrivalStart + introTiming.arrivalSec;
           const t = this.introAnimSec;
+          const isLocalIntroCar = p.playerId === this.localPlayerId;
 
-          if (t < carStart) {
-            // Parked hidden off-grid until its individual dramatic entrance cue
+          if (!isLocalIntroCar) {
+            // Opponents & bots stay parked cleanly on their starting grid slots throughout the map intro
+            entry.rig.root.setEnabled(true);
+            entry.rig.root.position.set(p.pos.x, p.pos.y, p.pos.z);
+            entry.rig.root.rotation.y = p.yaw;
+            this.updateCarContactShadow(entry, true, 0);
+            entry.rig.updateState({
+              speed: 0,
+              steer: 0,
+              drifting: false,
+              turboTimer: 0,
+              shieldTimer: 0,
+              hitTimer: 0,
+              repairTimer: 0,
+              destroyedTimer: 0,
+              invulnTimer: 0,
+              time: elapsed,
+              dt,
+              pitch: 0,
+              roll: 0,
+              suspOffset: 0,
+              slipRatio: 0,
+              hpRatio: 1,
+              braking: false,
+            });
+            continue;
+          }
+
+          if (t < arrivalStart) {
+            // Keep only the local player's car staged behind the grid until the map flyover completes
             entry.rig.root.setEnabled(false);
             entry.shadow.isVisible = false;
             continue;
           }
 
           entry.rig.root.setEnabled(true);
-          const u = Math.max(0, Math.min(1, (t - carStart) / INTRO_CAR_STEP_SEC));
-          const isArriving = t < carEnd && u < 0.995;
+          const u = Math.max(
+            0,
+            Math.min(1, (t - arrivalStart) / Math.max(0.1, introTiming.arrivalSec)),
+          );
+          const isArriving = t < arrivalEnd && u < 0.995;
 
           const fwdX = Math.sin(p.yaw);
           const fwdZ = Math.cos(p.yaw);
           const rightX = fwdZ;
           const rightZ = -fwdX;
 
-          // Arrival travel (0..0.94 arrives cleanly to grid line; 0.94..1.0 settles suspension)
+          // Arrival travel (0..0.94 arrives cleanly to grid slot; 0.94..1.0 settles suspension)
           const s = Math.min(1, u / 0.94);
           const sShaped = Math.pow(s, 0.82);
           const smoothArrival = 3 * sShaped * sShaped - 2 * sShaped * sShaped * sShaped;
           const backDist = 25.0 * (1 - smoothArrival);
-          const latSway = Math.sin(s * Math.PI) * (orderIdx % 2 === 0 ? -0.45 : 0.45) * (1 - s);
+          const latSway = Math.sin(s * Math.PI) * (p.slotIndex % 2 === 0 ? -0.42 : 0.42) * (1 - s);
 
           const visX = p.pos.x - fwdX * backDist + rightX * latSway;
           const visZ = p.pos.z - fwdZ * backDist + rightZ * latSway;
           const proj =
-            backDist > 0.05 ? projectToCircuit(visX, visZ, false, CIRCUIT_FINISH_SAMPLE_IDX) : null;
+            backDist > 0.05
+              ? projectToCircuit(
+                  visX,
+                  visZ,
+                  false,
+                  CIRCUIT_POINT_TO_POINT ? undefined : CIRCUIT_FINISH_SAMPLE_IDX,
+                )
+              : null;
           const visY = proj ? proj.groundY + 0.08 : p.pos.y;
           const yawWeave = isArriving ? Math.cos(s * Math.PI * 1.5) * 0.032 * (1 - s) : 0;
 
@@ -3257,11 +3394,12 @@ export class GameEngine {
           entry.rig.root.rotation.y = p.yaw + yawWeave;
           this.updateCarContactShadow(entry, true, 0);
 
-          // Instantaneous realistic speed & brake dive curve
           const visSpeed = !isArriving
             ? 0
             : u < 0.94
-              ? 32.0 * Math.pow(Math.sin(Math.min(1, s) * Math.PI), 0.72) * (1 - Math.max(0, (s - 0.65) / 0.35) * 0.75)
+              ? 32.0 *
+                Math.pow(Math.sin(Math.min(1, s) * Math.PI), 0.72) *
+                (1 - Math.max(0, (s - 0.65) / 0.35) * 0.75)
               : 0;
           const isBrakingPhase = isArriving && u >= 0.56 && u <= 0.94;
           const isReboundPhase = isArriving && u > 0.92;
@@ -3277,12 +3415,12 @@ export class GameEngine {
           const visSteer = isArriving ? -yawWeave * 3.5 : 0;
           const visSusp = isBrakingPhase ? -0.028 * Math.sin(((u - 0.56) / 0.38) * Math.PI) : 0;
 
-          if (isArriving && u >= 0.03 && !this.introApproachTriggered.has(orderIdx)) {
-            this.introApproachTriggered.add(orderIdx);
-            soundEngine.playIntroCarApproach(0.94 + (orderIdx % 4) * 0.06);
+          if (isArriving && u >= 0.03 && !this.introApproachTriggered.has(0)) {
+            this.introApproachTriggered.add(0);
+            soundEngine.playIntroCarApproach(1.0);
           }
-          if (isArriving && u >= 0.58 && !this.introBrakeTriggered.has(orderIdx)) {
-            this.introBrakeTriggered.add(orderIdx);
+          if (isArriving && u >= 0.58 && !this.introBrakeTriggered.has(0)) {
+            this.introBrakeTriggered.add(0);
             soundEngine.playIntroCarBrake();
           }
 
@@ -3721,6 +3859,7 @@ export class GameEngine {
         this.updateIntroCameraAndAudio(sortedIntroPlayers, localPlayer, introCount, dt);
         return;
       }
+      this.restoreIntroFog();
 
       if (localPlayer) {
         const aspect =
@@ -3815,65 +3954,100 @@ export class GameEngine {
           dt,
         );
 
-        const extraZoom = this.carCamScale - 1.0;
-        const zoomFovAdd =
-          extraZoom >= 0 ? Math.min(0.18, extraZoom * 0.21) : extraZoom * 0.18;
-        const zoomDistMult = Math.max(0.75, this.carCamScale);
-        const zoomHeightAdd = extraZoom >= 0 ? extraZoom * 5.2 : extraZoom * 2.5;
-
         const targetUsesPred =
           !this.carChaosSim &&
           cameraTarget.playerId === this.localPlayerId &&
           snap.status === 'playing' &&
           (cameraTarget.carDestroyedTimer ?? 0) <= 0 &&
           this.localCarPred !== null;
-        const baseFov = (aspect < 0.85 ? 1.12 : aspect < 1.2 ? 0.98 : 0.88) + zoomFovAdd;
         const targetTurbo = targetUsesPred ? this.localCarPred!.turboTimer : (cameraTarget.carTurboTimer ?? 0);
-        const targetFov = targetTurbo > 0 ? baseFov + 0.14 : baseFov;
-        this.camera.fov = damp(this.camera.fov, targetFov, 7, dt);
 
-        const camYaw = this.carCamYawSmooth + this.carCamUserYawSmooth;
-        const baseDist = (aspect < 0.85 ? 9.4 : 8.2) * zoomDistMult;
-        const baseHeight = (aspect < 0.85 ? 4.3 : 3.6) + zoomHeightAdd;
-        const camDist = baseDist * Math.cos(this.carCamUserPitchSmooth * 0.65);
-        const camHeight = baseHeight + Math.sin(this.carCamUserPitchSmooth) * 3.8;
-        const camFwdX = Math.sin(camYaw);
-        const camFwdZ = Math.cos(camYaw);
-        const carFwdX = Math.sin(this.carCamYawSmooth);
-        const carFwdZ = Math.cos(this.carCamYawSmooth);
-        this.carCamHitShake = Math.max(0, this.carCamHitShake - dt * 2.4);
+        this.carCamHitShake = Math.max(0, this.carCamHitShake - dt * 2.6);
         const shakeAmp = Math.max(
-          (cameraTarget.carHitTimer ?? 0) > 0 ? 0.28 : 0,
-          this.carCamHitShake * 0.34,
+          (cameraTarget.carHitTimer ?? 0) > 0 ? 0.14 : 0,
+          this.carCamHitShake * 0.24,
         );
         const shake = shakeAmp > 0 ? Math.sin(elapsed * 55) * shakeAmp : 0;
 
-        const desiredX = lpPos.x - camFwdX * camDist + shake;
-        const desiredY = lpPos.y + camHeight + shake * 0.55;
-        const desiredZ = lpPos.z - camFwdZ * camDist;
+        if (this.carCamMode === 'hood') {
+          const targetModelId = this.getCachedModelId(cameraTarget);
+          const mount = HOOD_CAM_MOUNTS[targetModelId] || HOOD_CAM_MOUNTS.race;
+          const bodyOffY = focusEntry ? focusEntry.rig.bodyPivot.position.y : 0;
+          const carFwdX = Math.sin(targetCarYaw);
+          const carFwdZ = Math.cos(targetCarYaw);
 
-        this.cameraPosSmooth.x = damp(this.cameraPosSmooth.x, desiredX, 12, dt);
-        this.cameraPosSmooth.y = damp(this.cameraPosSmooth.y, desiredY, 10, dt);
-        this.cameraPosSmooth.z = damp(this.cameraPosSmooth.z, desiredZ, 12, dt);
+          const hoodBaseFov = aspect < 0.85 ? 1.14 : aspect < 1.2 ? 1.02 : 0.94;
+          const hoodFov = targetTurbo > 0 ? hoodBaseFov + 0.11 : hoodBaseFov;
+          this.camera.fov = damp(this.camera.fov, hoodFov, 8, dt);
 
-        const orbitFocusBlend = Math.min(
-          1,
-          Math.abs(Math.sin(this.carCamUserYawSmooth * 0.5)) * 1.45,
-        );
-        const lookAhead =
-          (3.8 + (extraZoom >= 0 ? extraZoom * 2.8 : extraZoom * 2.0)) * (1 - orbitFocusBlend);
-        const lookX = lpPos.x + carFwdX * lookAhead;
-        const lookY = lpPos.y + 1.2 - orbitFocusBlend * 0.2;
-        const lookZ = lpPos.z + carFwdZ * lookAhead;
+          const camX = lpPos.x + carFwdX * mount.z + shake * 0.35;
+          const camY = lpPos.y + bodyOffY + mount.y + shake * 0.2;
+          const camZ = lpPos.z + carFwdZ * mount.z;
 
-        this.cameraLookSmooth.x = damp(this.cameraLookSmooth.x, lookX, 14, dt);
-        this.cameraLookSmooth.y = damp(this.cameraLookSmooth.y, lookY, 14, dt);
-        this.cameraLookSmooth.z = damp(this.cameraLookSmooth.z, lookZ, 14, dt);
+          const lookYaw = targetCarYaw + this.carCamUserYawSmooth;
+          const lookFwdX = Math.sin(lookYaw);
+          const lookFwdZ = Math.cos(lookYaw);
+          const pitchDrop = mount.lookDropY + Math.sin(this.carCamUserPitchSmooth) * 4.2;
+          const lookX = camX + lookFwdX * mount.lookAhead;
+          const lookY = camY - pitchDrop;
+          const lookZ = camZ + lookFwdZ * mount.lookAhead;
 
-        this.camera.position.copyFrom(this.cameraPosSmooth);
-        this.camera.upVector.set(0, 1, 0);
-        this.camera.setTarget(this.cameraLookSmooth);
-        this.updateCircuitKeyLight(lpPos.x, lpPos.y, lpPos.z);
+          this.cameraPosSmooth.set(camX, camY, camZ);
+          this.cameraLookSmooth.set(lookX, lookY, lookZ);
+          this.carCamYawSmooth = targetCarYaw;
+
+          this.camera.position.copyFrom(this.cameraPosSmooth);
+          this.camera.upVector.set(0, 1, 0);
+          this.camera.setTarget(this.cameraLookSmooth);
+          this.updateCircuitKeyLight(lpPos.x, lpPos.y, lpPos.z);
+        } else {
+          const extraZoom = this.carCamScale - 1.0;
+          const zoomFovAdd =
+            extraZoom >= 0 ? Math.min(0.18, extraZoom * 0.21) : extraZoom * 0.18;
+          const zoomDistMult = Math.max(0.55, this.carCamScale);
+          const zoomHeightAdd = extraZoom >= 0 ? extraZoom * 5.2 : extraZoom * 2.5;
+
+          const baseFov = (aspect < 0.85 ? 1.12 : aspect < 1.2 ? 0.98 : 0.88) + zoomFovAdd;
+          const targetFov = targetTurbo > 0 ? baseFov + 0.14 : baseFov;
+          this.camera.fov = damp(this.camera.fov, targetFov, 7, dt);
+
+          const camYaw = this.carCamYawSmooth + this.carCamUserYawSmooth;
+          const baseDist = (aspect < 0.85 ? 9.4 : 8.2) * zoomDistMult;
+          const baseHeight = (aspect < 0.85 ? 4.3 : 3.6) + zoomHeightAdd;
+          const camDist = baseDist * Math.cos(this.carCamUserPitchSmooth * 0.65);
+          const camHeight = baseHeight + Math.sin(this.carCamUserPitchSmooth) * 3.8;
+          const camFwdX = Math.sin(camYaw);
+          const camFwdZ = Math.cos(camYaw);
+          const carFwdX = Math.sin(this.carCamYawSmooth);
+          const carFwdZ = Math.cos(this.carCamYawSmooth);
+
+          const desiredX = lpPos.x - camFwdX * camDist + shake;
+          const desiredY = lpPos.y + camHeight + shake * 0.55;
+          const desiredZ = lpPos.z - camFwdZ * camDist;
+
+          this.cameraPosSmooth.x = damp(this.cameraPosSmooth.x, desiredX, 12, dt);
+          this.cameraPosSmooth.y = damp(this.cameraPosSmooth.y, desiredY, 10, dt);
+          this.cameraPosSmooth.z = damp(this.cameraPosSmooth.z, desiredZ, 12, dt);
+
+          const orbitFocusBlend = Math.min(
+            1,
+            Math.abs(Math.sin(this.carCamUserYawSmooth * 0.5)) * 1.45,
+          );
+          const lookAhead =
+            (3.8 + (extraZoom >= 0 ? extraZoom * 2.8 : extraZoom * 2.0)) * (1 - orbitFocusBlend);
+          const lookX = lpPos.x + carFwdX * lookAhead;
+          const lookY = lpPos.y + 1.2 - orbitFocusBlend * 0.2;
+          const lookZ = lpPos.z + carFwdZ * lookAhead;
+
+          this.cameraLookSmooth.x = damp(this.cameraLookSmooth.x, lookX, 14, dt);
+          this.cameraLookSmooth.y = damp(this.cameraLookSmooth.y, lookY, 14, dt);
+          this.cameraLookSmooth.z = damp(this.cameraLookSmooth.z, lookZ, 14, dt);
+
+          this.camera.position.copyFrom(this.cameraPosSmooth);
+          this.camera.upVector.set(0, 1, 0);
+          this.camera.setTarget(this.cameraLookSmooth);
+          this.updateCircuitKeyLight(lpPos.x, lpPos.y, lpPos.z);
+        }
 
         const localModelId = this.getCachedModelId(localPlayer);
         if (snap.status === 'finished') {
@@ -4123,108 +4297,104 @@ export class GameEngine {
   }
 
   private updateIntroCameraAndAudio(
-    sortedPlayers: PlayerSimState[],
+    _sortedPlayers: PlayerSimState[],
     localPlayer: PlayerSimState,
-    introCount: number,
+    _introCount: number,
     dt: number,
   ): void {
     const t = this.introAnimSec;
-    const carsEndSec = INTRO_TRACK_PHASE_SEC + introCount * INTRO_CAR_STEP_SEC;
-    const finishSample = CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX];
-    const finPos = finishSample.pos;
-    const finDir = finishSample.dir;
-    const finRight = finishSample.right;
+    const trackId =
+      this.carChaosSim?.trackId ?? this.latestServerSnap?.carChaos?.trackId ?? CIRCUIT_TRACK_ID;
+    const timing = getCarChaosIntroTiming(trackId);
+    const arrivalStart = timing.mapCinematicSec;
+    const arrivalEnd = arrivalStart + timing.arrivalSec;
 
     const aspect =
       Math.max(1, this.canvas.clientWidth || window.innerWidth) /
       Math.max(1, this.canvas.clientHeight || window.innerHeight);
 
-    let desiredX = finPos.x;
-    let desiredY = finPos.y + 6;
-    let desiredZ = finPos.z;
-    let lookX = finPos.x;
-    let lookY = finPos.y + 1.5;
-    let lookZ = finPos.z;
+    const lpEntry = this.carRigs.get(localPlayer.playerId);
+    const lpPos = lpEntry ? lpEntry.rig.root.position : localPlayer.pos;
+    const lpYaw = lpEntry ? lpEntry.rig.root.rotation.y : localPlayer.yaw;
+    const lpFwdX = Math.sin(lpYaw);
+    const lpFwdZ = Math.cos(lpYaw);
+    const lpRightX = lpFwdZ;
+    const lpRightZ = -lpFwdX;
+
+    let desiredX = lpPos.x;
+    let desiredY = lpPos.y + 6;
+    let desiredZ = lpPos.z;
+    let lookX = lpPos.x;
+    let lookY = lpPos.y + 1.5;
+    let lookZ = lpPos.z;
     let targetFov = aspect < 0.85 ? 0.98 : 0.82;
-    let shotKey = 'track_reveal';
-    let focusPosForLight = finPos;
+    let shotKey = 'map_cinematic';
+    let focusPosForLight = { x: lpPos.x, y: lpPos.y, z: lpPos.z };
+    const localModel = this.getCachedModelId(localPlayer);
 
-    if (t < INTRO_TRACK_PHASE_SEC) {
-      const p1 = Math.max(0, Math.min(1, t / INTRO_TRACK_PHASE_SEC));
-      const e1 = p1 * p1 * (3 - 2 * p1);
-      desiredX = finPos.x + finRight.x * (-15 + 26 * e1) + finDir.x * (-14 - 12 * e1);
-      desiredY = finPos.y + (9.2 - 4.7 * e1);
-      desiredZ = finPos.z + finRight.z * (-15 + 26 * e1) + finDir.z * (-14 - 12 * e1);
+    const computeArrivalPose = (localU: number, carX: number, carY: number, carZ: number) => {
+      const sideSign = localPlayer.slotIndex % 2 === 0 ? -1 : 1;
+      const bDist = 7.8 - 1.4 * localU;
+      const rDist = sideSign * (3.5 - 2.3 * localU);
+      return {
+        x: carX - lpFwdX * bDist + lpRightX * rDist,
+        y: carY + 2.35 + 0.95 * localU,
+        z: carZ - lpFwdZ * bDist + lpRightZ * rDist,
+        lx: carX + lpFwdX * (1.8 + 1.8 * localU),
+        ly: carY + 0.8 + 0.35 * localU,
+        lz: carZ + lpFwdZ * (1.8 + 1.8 * localU),
+        fov: aspect < 0.85 ? 0.98 : 0.82,
+      };
+    };
 
-      lookX = finPos.x + finDir.x * (4 - 20 * e1);
-      lookY = finPos.y + (2.5 - 1.1 * e1);
-      lookZ = finPos.z + finDir.z * (4 - 20 * e1);
-      targetFov = aspect < 0.85 ? 1.02 : 0.86;
-      shotKey = 'track_reveal';
+    if (t < arrivalStart) {
+      if (!this.introFogSaved) {
+        this.introFogSaved = true;
+        this.introBaseFogStart = this.scene.fogStart;
+        this.introBaseFogEnd = this.scene.fogEnd;
+        this.introBaseFogDensity = this.scene.fogDensity;
+      }
+      const fogRelax = 1 - Math.max(0, Math.min(1, (t / Math.max(0.1, arrivalStart) - 0.52) / 0.48));
+      this.scene.fogStart = this.introBaseFogStart + (1800 - this.introBaseFogStart) * fogRelax;
+      this.scene.fogEnd = this.introBaseFogEnd + (3800 - this.introBaseFogEnd) * fogRelax;
+      this.scene.fogDensity = this.introBaseFogDensity * (1 - 0.86 * fogRelax);
 
-      const localModel = this.getCachedModelId(localPlayer);
-      soundEngine.updateCarEngine(0, 0.08, false, false, false, false, 1, localModel);
-    } else if (t < carsEndSec) {
-      const activeIdx = Math.min(
-        introCount - 1,
-        Math.max(0, Math.floor((t - INTRO_TRACK_PHASE_SEC) / INTRO_CAR_STEP_SEC)),
-      );
+      const cine = evaluateMapIntroCinematic(trackId, t, arrivalStart, aspect);
+      desiredX = cine.pos.x;
+      desiredY = cine.pos.y;
+      desiredZ = cine.pos.z;
+      lookX = cine.lookAt.x;
+      lookY = cine.lookAt.y;
+      lookZ = cine.lookAt.z;
+      targetFov = cine.fov;
+      focusPosForLight = cine.focusPos;
+      shotKey = 'map_cinematic';
+
+      soundEngine.updateCarEngine(0, 0.05, false, false, false, false, 1, localModel);
+    } else if (t < arrivalEnd) {
+      this.restoreIntroFog();
+      shotKey = 'local_arrival';
       const localU = Math.max(
         0,
-        Math.min(1, (t - (INTRO_TRACK_PHASE_SEC + activeIdx * INTRO_CAR_STEP_SEC)) / INTRO_CAR_STEP_SEC),
+        Math.min(1, (t - arrivalStart) / Math.max(0.1, timing.arrivalSec)),
       );
-      shotKey = `car_${activeIdx}`;
-      const activePl = sortedPlayers[activeIdx] || localPlayer;
-      const entry = this.carRigs.get(activePl.playerId);
-      const carPos = entry ? entry.rig.root.position : activePl.pos;
-      const carYaw = entry ? entry.rig.root.rotation.y : activePl.yaw;
-      focusPosForLight = carPos;
+      const arr = computeArrivalPose(localU, lpPos.x, lpPos.y, lpPos.z);
 
-      const fwdX = Math.sin(carYaw);
-      const fwdZ = Math.cos(carYaw);
-      const rightX = fwdZ;
-      const rightZ = -fwdX;
+      // Blend smoothly out of the map flyover's final grid-approach pose to avoid any jarring cut
+      const blendT = Math.max(0, Math.min(1, (t - arrivalStart) / 0.45));
+      const b = blendT * blendT * (3 - 2 * blendT);
+      const endCine = evaluateMapIntroCinematic(trackId, arrivalStart, arrivalStart, aspect);
 
-      const shotType = activeIdx % 3;
-      if (shotType === 0) {
-        // Low front-3/4 tracking sweep capturing grille, headlights & seated driver
-        const fDist = 6.2 - 1.6 * localU;
-        const rDist = (activeIdx % 2 === 0 ? 1 : -1) * (3.2 - 0.75 * localU);
-        desiredX = carPos.x + fwdX * fDist + rightX * rDist;
-        desiredY = carPos.y + 1.25 + 0.35 * localU;
-        desiredZ = carPos.z + fwdZ * fDist + rightZ * rDist;
-        lookX = carPos.x + fwdX * 0.25;
-        lookY = carPos.y + 0.65;
-        lookZ = carPos.z + fwdZ * 0.25;
-        targetFov = aspect < 0.85 ? 0.9 : 0.76;
-      } else if (shotType === 1) {
-        // Tight side wheel & decal close-up dolly highlighting spinning rims & brake dip
-        const sideSign = activeIdx % 2 === 0 ? 1 : -1;
-        const rDist = sideSign * (4.1 - 0.85 * localU);
-        const fDist = 1.55 - 2.5 * localU;
-        desiredX = carPos.x + rightX * rDist + fwdX * fDist;
-        desiredY = carPos.y + 0.78 + 0.38 * localU;
-        desiredZ = carPos.z + rightZ * rDist + fwdZ * fDist;
-        lookX = carPos.x + fwdX * 0.15;
-        lookY = carPos.y + 0.54;
-        lookZ = carPos.z + fwdZ * 0.15;
-        targetFov = aspect < 0.85 ? 0.82 : 0.68;
-      } else {
-        // Low rear-quarter spoiler & exhaust pan with finish gantry framing ahead
-        const sideSign = activeIdx % 2 === 0 ? -1 : 1;
-        const bDist = 5.7 - 0.9 * localU;
-        const rDist = sideSign * (2.8 - 0.65 * localU);
-        desiredX = carPos.x - fwdX * bDist + rightX * rDist;
-        desiredY = carPos.y + 1.42 + 0.45 * localU;
-        desiredZ = carPos.z - fwdZ * bDist + rightZ * rDist;
-        lookX = carPos.x + fwdX * 1.45;
-        lookY = carPos.y + 0.72;
-        lookZ = carPos.z + fwdZ * 1.45;
-        targetFov = aspect < 0.85 ? 0.94 : 0.80;
-      }
+      desiredX = endCine.pos.x + (arr.x - endCine.pos.x) * b;
+      desiredY = endCine.pos.y + (arr.y - endCine.pos.y) * b;
+      desiredZ = endCine.pos.z + (arr.z - endCine.pos.z) * b;
+      lookX = endCine.lookAt.x + (arr.lx - endCine.lookAt.x) * b;
+      lookY = endCine.lookAt.y + (arr.ly - endCine.lookAt.y) * b;
+      lookZ = endCine.lookAt.z + (arr.lz - endCine.lookAt.z) * b;
+      targetFov = endCine.fov + (arr.fov - endCine.fov) * b;
+      focusPosForLight = { x: lpPos.x, y: lpPos.y, z: lpPos.z };
 
       const demoSpeed = localU < 0.94 ? 26 * (1 - localU * 0.85) : 0;
-      const activeModel = this.getCachedModelId(activePl);
       soundEngine.updateCarEngine(
         demoSpeed,
         localU < 0.56 ? 0.7 : 0,
@@ -4233,93 +4403,68 @@ export class GameEngine {
         false,
         false,
         localU < 0.4 ? 2 : 1,
-        activeModel,
+        localModel,
       );
     } else {
-      shotKey = 'grid_lineup';
-      const p3 = Math.max(0, Math.min(1, (t - carsEndSec) / INTRO_LINEUP_PHASE_SEC));
+      shotKey = 'grid_settle';
+      const p3 = Math.max(
+        0,
+        Math.min(1, (t - arrivalEnd) / Math.max(0.1, timing.settleSec)),
+      );
+      const b = p3 * p3 * (3 - 2 * p3);
 
-      // Centroid of all grid cars
-      let sumX = 0;
-      let sumY = 0;
-      let sumZ = 0;
-      for (const pl of sortedPlayers) {
-        sumX += pl.pos.x;
-        sumY += pl.pos.y;
-        sumZ += pl.pos.z;
-      }
-      const midX = sumX / sortedPlayers.length;
-      const midY = sumY / sortedPlayers.length;
-      const midZ = sumZ / sortedPlayers.length;
-      focusPosForLight = { x: midX, y: midY, z: midZ };
-
-      // Sweeping wide grid lineup arc
-      const arcU = Math.min(1, p3 / 0.68);
-      const arcEase = arcU * arcU * (3 - 2 * arcU);
-      const latSweep = -7.5 + 15.0 * arcEase;
-      const arcCamX = finPos.x + finDir.x * (-2.5 - 6.0 * arcEase) + finRight.x * latSweep;
-      const arcCamY = midY + 3.1 + 1.1 * arcEase;
-      const arcCamZ = finPos.z + finDir.z * (-2.5 - 6.0 * arcEase) + finRight.z * latSweep;
+      const arrEnd = computeArrivalPose(1, localPlayer.pos.x, localPlayer.pos.y, localPlayer.pos.z);
 
       // Exact countdown chase-cam destination for localPlayer
-      const lpEntry = this.carRigs.get(localPlayer.playerId);
-      const lpPos = lpEntry ? lpEntry.rig.root.position : localPlayer.pos;
-      const lpYaw = lpEntry ? lpEntry.rig.root.rotation.y : localPlayer.yaw;
-      const lpFwdX = Math.sin(lpYaw);
-      const lpFwdZ = Math.cos(lpYaw);
       const baseDist = aspect < 0.85 ? 9.4 : 8.2;
       const baseHeight = aspect < 0.85 ? 4.3 : 3.6;
-      const chaseX = lpPos.x - lpFwdX * baseDist;
-      const chaseY = lpPos.y + baseHeight;
-      const chaseZ = lpPos.z - lpFwdZ * baseDist;
-      const chaseLookX = lpPos.x + lpFwdX * 3.8;
-      const chaseLookY = lpPos.y + 1.2;
-      const chaseLookZ = lpPos.z + lpFwdZ * 3.8;
+      const chaseX = localPlayer.pos.x - Math.sin(localPlayer.yaw) * baseDist;
+      const chaseY = localPlayer.pos.y + baseHeight;
+      const chaseZ = localPlayer.pos.z - Math.cos(localPlayer.yaw) * baseDist;
+      const chaseLookX = localPlayer.pos.x + Math.sin(localPlayer.yaw) * 3.8;
+      const chaseLookY = localPlayer.pos.y + 1.2;
+      const chaseLookZ = localPlayer.pos.z + Math.cos(localPlayer.yaw) * 3.8;
+      const chaseFov = aspect < 0.85 ? 1.12 : 0.88;
 
-      if (p3 <= 0.68) {
-        desiredX = arcCamX;
-        desiredY = arcCamY;
-        desiredZ = arcCamZ;
-        lookX = midX;
-        lookY = midY + 1.05;
-        lookZ = midZ;
-        targetFov = aspect < 0.85 ? 1.02 : 0.86;
-      } else {
-        const blendU = (p3 - 0.68) / 0.32;
-        const b = blendU * blendU * (3 - 2 * blendU);
-        desiredX = arcCamX + (chaseX - arcCamX) * b;
-        desiredY = arcCamY + (chaseY - arcCamY) * b;
-        desiredZ = arcCamZ + (chaseZ - arcCamZ) * b;
-        lookX = midX + (chaseLookX - midX) * b;
-        lookY = midY + 1.05 + (chaseLookY - (midY + 1.05)) * b;
-        lookZ = midZ + (chaseLookZ - midZ) * b;
-        targetFov = (aspect < 0.85 ? 1.02 : 0.86) + ((aspect < 0.85 ? 1.12 : 0.88) - (aspect < 0.85 ? 1.02 : 0.86)) * b;
-      }
+      desiredX = arrEnd.x + (chaseX - arrEnd.x) * b;
+      desiredY = arrEnd.y + (chaseY - arrEnd.y) * b;
+      desiredZ = arrEnd.z + (chaseZ - arrEnd.z) * b;
+      lookX = arrEnd.lx + (chaseLookX - arrEnd.lx) * b;
+      lookY = arrEnd.ly + (chaseLookY - arrEnd.ly) * b;
+      lookZ = arrEnd.lz + (chaseLookZ - arrEnd.lz) * b;
+      targetFov = arrEnd.fov + (chaseFov - arrEnd.fov) * b;
+      focusPosForLight = { x: localPlayer.pos.x, y: localPlayer.pos.y, z: localPlayer.pos.z };
 
-      if (p3 > 0.85 && !this.introFinalCamSeeded) {
+      if (p3 > 0.7 && !this.introFinalCamSeeded) {
         this.introFinalCamSeeded = true;
-        this.carCamYawSmooth = lpYaw;
+        this.carCamYawSmooth = localPlayer.yaw;
       }
 
-      const localModel = this.getCachedModelId(localPlayer);
       soundEngine.updateCarEngine(0, 0.14, false, false, false, false, 1, localModel);
     }
 
-    const hardCut = this.introLastShotKey !== shotKey;
-    if (hardCut) {
+    const isInitialFrame = this.introLastShotKey === '';
+    if (isInitialFrame) {
       this.introLastShotKey = shotKey;
       this.cameraPosSmooth.set(desiredX, desiredY, desiredZ);
       this.cameraLookSmooth.set(lookX, lookY, lookZ);
       this.camera.fov = targetFov;
-      soundEngine.playIntroCameraWhoosh();
     } else {
-      this.cameraPosSmooth.x = damp(this.cameraPosSmooth.x, desiredX, 11, dt);
-      this.cameraPosSmooth.y = damp(this.cameraPosSmooth.y, desiredY, 11, dt);
-      this.cameraPosSmooth.z = damp(this.cameraPosSmooth.z, desiredZ, 11, dt);
-      this.cameraLookSmooth.x = damp(this.cameraLookSmooth.x, lookX, 13, dt);
-      this.cameraLookSmooth.y = damp(this.cameraLookSmooth.y, lookY, 13, dt);
-      this.cameraLookSmooth.z = damp(this.cameraLookSmooth.z, lookZ, 13, dt);
-      this.camera.fov = damp(this.camera.fov, targetFov, 9, dt);
+      if (this.introLastShotKey !== shotKey) {
+        this.introLastShotKey = shotKey;
+        if (shotKey === 'local_arrival') {
+          soundEngine.playIntroCameraWhoosh();
+        }
+      }
+      const posRate = shotKey === 'map_cinematic' ? 9 : 11;
+      const lookRate = shotKey === 'map_cinematic' ? 10 : 12;
+      this.cameraPosSmooth.x = damp(this.cameraPosSmooth.x, desiredX, posRate, dt);
+      this.cameraPosSmooth.y = damp(this.cameraPosSmooth.y, desiredY, posRate, dt);
+      this.cameraPosSmooth.z = damp(this.cameraPosSmooth.z, desiredZ, posRate, dt);
+      this.cameraLookSmooth.x = damp(this.cameraLookSmooth.x, lookX, lookRate, dt);
+      this.cameraLookSmooth.y = damp(this.cameraLookSmooth.y, lookY, lookRate, dt);
+      this.cameraLookSmooth.z = damp(this.cameraLookSmooth.z, lookZ, lookRate, dt);
+      this.camera.fov = damp(this.camera.fov, targetFov, 10, dt);
     }
 
     this.camera.position.copyFrom(this.cameraPosSmooth);

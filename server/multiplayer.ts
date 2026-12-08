@@ -35,6 +35,7 @@ import type {
   CarConfig,
   CarPowerupKind,
   CharacterSkin,
+  CircuitTrackId,
   GameMode,
   HideSeekSettings,
   InfectionSettings,
@@ -917,18 +918,7 @@ export class MultiplayerManager {
 
     if (type === 'match_ready' && room.status === 'playing') {
       room.matchReadyPlayers.add(session.playerId);
-      if (room.carChaosSim && room.carChaosSim.status === 'intro' && room.carChaosSim.introElapsedMs === 0) {
-        let allReady = true;
-        for (const pid of room.sockets.keys()) {
-          if (!room.matchReadyPlayers.has(pid)) {
-            allReady = false;
-            break;
-          }
-        }
-        if (allReady) {
-          room.matchReadyDeadlineMs = 0;
-        }
-      }
+      this.evaluateRoomMatchReady(room);
       return;
     }
 
@@ -970,7 +960,7 @@ export class MultiplayerManager {
 
   private createRoom(
     host: ClientSession,
-    opts: { mode: RoomMode; isPublic: boolean; worldId: WorldId; ropeLength: number; trackId?: 'classic' | 'ring' | 'candy' },
+    opts: { mode: RoomMode; isPublic: boolean; worldId: WorldId; ropeLength: number; trackId?: CircuitTrackId },
   ): ActiveRoom {
     let code = generateRoomCode();
     while (this.codeToRoomId.has(code)) code = generateRoomCode();
@@ -1146,6 +1136,7 @@ export class MultiplayerManager {
     }
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
     if (room.status === 'playing' && room.carChaosSim?.status === 'intro') {
+      this.evaluateRoomMatchReady(room);
       if (!this.evaluateIntroSkip(room)) {
         this.broadcastIntroVoteSnapshot(room, false);
       }
@@ -1195,6 +1186,7 @@ export class MultiplayerManager {
     }
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
     if (room.status === 'playing' && room.carChaosSim?.status === 'intro') {
+      this.evaluateRoomMatchReady(room);
       if (!this.evaluateIntroSkip(room)) {
         this.broadcastIntroVoteSnapshot(room, false);
       }
@@ -1286,7 +1278,7 @@ export class MultiplayerManager {
 
       room.carChaosSim = new CarChaosWorld(participants, room.carChaosSettings, true);
       room.matchReadyPlayers.clear();
-      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 1 ? 8_000 : 800);
+      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 30_000 : 2_500);
       room.introSkipVotes.clear();
 
       const initSnap = this.attachIntroSkipMeta(
@@ -1340,8 +1332,8 @@ export class MultiplayerManager {
         let forceIntroStartBroadcast = false;
         if (introHoldActive && sim.status === 'intro' && sim.introElapsedMs === 0) {
           let allReady = true;
-          for (const pid of room.sockets.keys()) {
-            if (!room.matchReadyPlayers.has(pid)) {
+          for (const [pid, ws] of room.sockets.entries()) {
+            if (ws.readyState === WebSocket.OPEN && !room.matchReadyPlayers.has(pid)) {
               allReady = false;
               break;
             }
@@ -1789,6 +1781,27 @@ export class MultiplayerManager {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(payload);
       }
+    }
+  }
+
+  private evaluateRoomMatchReady(room: ActiveRoom): void {
+    if (
+      room.status !== 'playing' ||
+      !room.carChaosSim ||
+      room.carChaosSim.status !== 'intro' ||
+      room.carChaosSim.introElapsedMs !== 0
+    ) {
+      return;
+    }
+    let allReady = true;
+    for (const [pid, ws] of room.sockets.entries()) {
+      if (ws.readyState === WebSocket.OPEN && !room.matchReadyPlayers.has(pid)) {
+        allReady = false;
+        break;
+      }
+    }
+    if (allReady) {
+      room.matchReadyDeadlineMs = 0;
     }
   }
 

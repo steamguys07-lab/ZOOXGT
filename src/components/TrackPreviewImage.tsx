@@ -33,7 +33,7 @@ export const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
       `${(ox + (p.x - minX) * scale).toFixed(1)},${(oy + (p.z - minZ) * scale).toFixed(1)}`;
     const mainD =
       mainPoints.length > 1
-        ? `M ${mainPoints.map(mapPt).join(' L ')} Z`
+        ? `M ${mainPoints.map(mapPt).join(' L ')}${trackId === 'rally' ? '' : ' Z'}`
         : '';
     const altD =
       altPoints.length > 1
@@ -62,9 +62,11 @@ export const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
         background:
           trackId === 'candy'
             ? 'radial-gradient(circle at 50% 45%, #FF7EB6 0%, #7A3CFF 58%, #2E1065 100%)'
-            : trackId === 'ring'
-              ? 'radial-gradient(circle at 65% 35%, #155E75 0%, #0C2B5E 55%, #06133A 100%)'
-              : 'radial-gradient(circle at 50% 45%, #1D4ED8 0%, #0E2A7D 58%, #06133A 100%)',
+            : trackId === 'rally'
+              ? 'radial-gradient(circle at 50% 40%, #64748B 0%, #334155 55%, #0F172A 100%)'
+              : trackId === 'ring'
+                ? 'radial-gradient(circle at 65% 35%, #155E75 0%, #0C2B5E 55%, #06133A 100%)'
+                : 'radial-gradient(circle at 50% 45%, #1D4ED8 0%, #0E2A7D 58%, #06133A 100%)',
       }}
     >
       <svg viewBox="0 0 160 90" className="w-full h-full p-1" aria-label={alt}>

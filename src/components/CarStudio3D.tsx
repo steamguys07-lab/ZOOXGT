@@ -10,7 +10,11 @@ import {
   Vector2,
   Vector3,
 } from '@babylonjs/core';
-import { preloadAnimalGlb } from '../game/babylonAnimalCharacter.ts';
+import {
+  BabylonAnimalRig,
+  buildBabylonAnimalRig,
+  preloadAnimalGlb,
+} from '../game/babylonAnimalCharacter.ts';
 import { BabylonCarRig, buildBabylonCarRig } from '../game/babylonCarRig.ts';
 import {
   buildGarageStudioEnvironment,
@@ -26,6 +30,8 @@ import {
   detectSoftwareGlCached,
   getMaxDprForQuality,
 } from '../game/qualityDetect.ts';
+import { setStudioThumbnailsPaused } from '../game/studioThumbnails.ts';
+import { setTrackPreviewPaused } from '../game/trackPreviewCapture.ts';
 import {
   CarConfig,
   CarModelId,
@@ -75,6 +81,9 @@ const CarStudio3DInner: React.FC<CarStudio3DProps> = ({
   const sceneRef = useRef<Scene | null>(null);
   const studioRef = useRef<GarageStudioHandle | null>(null);
   const rigRef = useRef<BabylonCarRig | null>(null);
+  const carPoolRef = useRef<Map<CarModelId, BabylonCarRig>>(new Map());
+  const driverPoolRef = useRef<Map<string, BabylonAnimalRig>>(new Map());
+  const driverTokenRef = useRef(0);
   const shadowPlaneRef = useRef<Mesh | null>(null);
   const shadowMatsRef = useRef<{ wheel: StandardMaterial; hover: StandardMaterial } | null>(null);
 
@@ -337,14 +346,36 @@ const CarStudio3DInner: React.FC<CarStudio3DProps> = ({
         : null;
     ro?.observe(container);
 
+    const unpauseThumbTimer = window.setTimeout(() => {
+      if (!disposed) {
+        setStudioThumbnailsPaused(false);
+      }
+    }, 350);
+    setStudioThumbnailsPaused(true);
+    setTrackPreviewPaused(true);
+
     return () => {
       disposed = true;
+      window.clearTimeout(unpauseThumbTimer);
+      setStudioThumbnailsPaused(false);
+      setTrackPreviewPaused(false);
       clearTimeout(softTimer);
       engine.stopRenderLoop();
       window.removeEventListener('resize', onResize);
       ro?.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
-      rigRef.current?.dispose();
+      for (const pooledCar of carPoolRef.current.values()) {
+        if (!pooledCar.disposed) pooledCar.dispose();
+      }
+      carPoolRef.current.clear();
+      for (const pooledDrv of driverPoolRef.current.values()) {
+        if (!pooledDrv.disposed) pooledDrv.dispose();
+      }
+      driverPoolRef.current.clear();
+      if (rigRef.current && !rigRef.current.disposed) {
+        rigRef.current.dispose();
+      }
+      rigRef.current = null;
       shadowPlaneRef.current?.dispose();
       shadowPlaneRef.current = null;
       shadowMatsRef.current?.wheel.dispose();
@@ -365,32 +396,99 @@ const CarStudio3DInner: React.FC<CarStudio3DProps> = ({
 
   useEffect(() => {
     const scene = sceneRef.current;
-    if (!scene) return;
+    if (!scene || scene.isDisposed) return;
+    let alive = true;
     preloadAnimalGlb(skin.characterId);
-    const prevRot = rigRef.current?.root.rotation.y ?? 0.35;
-    const prevWheelPhase = rigRef.current?.wheelPhase ?? 0;
-    rigRef.current?.dispose();
-    const rig = buildBabylonCarRig(
-      scene,
-      normalized,
-      skin,
-      null,
-      'studio_car',
-      { lowDetail: effQuality === 'low' },
-    );
-    rig.root.position.y = -0.008;
-    rig.root.scaling.setAll(0.82);
-    rig.root.rotation.y = prevRot;
-    rig.wheelPhase = prevWheelPhase;
-    rigRef.current = rig;
+
+    let carRig = carPoolRef.current.get(normalized.modelId);
+    if (!carRig || carRig.disposed) {
+      carRig = buildBabylonCarRig(
+        scene,
+        normalized,
+        skin,
+        null,
+        `studio_car_${normalized.modelId}`,
+        { lowDetail: effQuality === 'low', skipDriverBuild: true },
+      );
+      carRig.root.position.y = -0.008;
+      carRig.root.scaling.setAll(0.82);
+      carPoolRef.current.set(normalized.modelId, carRig);
+    } else {
+      carRig.updateConfigInPlace(normalized);
+    }
+
+    if (rigRef.current !== carRig) {
+      const prevRot = rigRef.current?.root.rotation.y ?? 0.35;
+      const prevWheelPhase = rigRef.current?.wheelPhase ?? 0;
+      if (rigRef.current && !rigRef.current.disposed) {
+        rigRef.current.attachDriverRig(null);
+        rigRef.current.root.setEnabled(false);
+      }
+      carRig.root.setEnabled(true);
+      carRig.root.rotation.y = prevRot;
+      carRig.wheelPhase = prevWheelPhase;
+      rigRef.current = carRig;
+    }
+
     if (shadowPlaneRef.current && shadowMatsRef.current) {
       shadowPlaneRef.current.material =
         normalized.modelId === 'hover_delorean'
           ? shadowMatsRef.current.hover
           : shadowMatsRef.current.wheel;
       updateCarContactShadowSize(shadowPlaneRef.current, normalized.modelId, 0.82, 1);
-      shadowPlaneRef.current.rotation.y = prevRot;
+      shadowPlaneRef.current.rotation.y = carRig.root.rotation.y;
     }
+
+    const driverKey = `${skin.characterId}_${skin.bodyColor || ''}`;
+    const token = ++driverTokenRef.current;
+    for (const [k, d] of driverPoolRef.current) {
+      if (k !== driverKey && !d.disposed) {
+        d.root.setEnabled(false);
+      }
+    }
+
+    let drv = driverPoolRef.current.get(driverKey);
+    if (!drv || drv.disposed) {
+      drv = buildBabylonAnimalRig(
+        scene,
+        skin,
+        skin.bodyColor || '#F97316',
+        null,
+        `studio_drv_${driverKey}`,
+        false,
+        false,
+      );
+      driverPoolRef.current.set(driverKey, drv);
+    }
+    drv.root.setEnabled(true);
+    carRig.attachDriverRig(drv, skin);
+    scene.render();
+
+    if (!drv.modelLoaded) {
+      const targetRig = carRig;
+      const targetDrv = drv;
+      void targetDrv.readyPromise.then(async () => {
+        if (
+          !alive ||
+          token !== driverTokenRef.current ||
+          scene.isDisposed ||
+          targetRig.disposed ||
+          targetDrv.disposed ||
+          rigRef.current !== targetRig
+        ) {
+          return;
+        }
+        await scene.whenReadyAsync(true).catch(() => undefined);
+        if (!alive || scene.isDisposed || targetRig.disposed || targetDrv.disposed) return;
+        targetDrv.root.setEnabled(true);
+        targetRig.attachDriverRig(targetDrv, skin);
+        scene.render();
+      });
+    }
+
+    return () => {
+      alive = false;
+    };
   }, [configKey]);
 
   return (

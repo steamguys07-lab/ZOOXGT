@@ -1285,7 +1285,7 @@ const POWERUP_KINDS: CarPowerupKind[] = [
   'shield',
 ];
 
-function createFrameBudget(
+export function createFrameBudget(
   budgetMs = 5,
   isCancelled?: () => boolean,
 ): () => Promise<boolean> {
