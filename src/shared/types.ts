@@ -310,7 +310,7 @@ export interface CarConfig {
 }
 
 export const DEFAULT_CAR_CONFIG: CarConfig = {
-  modelId: 'race',
+  modelId: 'hyperion_x',
   bodyColor: '#EF4444',
   paintFinish: 'gloss',
   wheelId: 'racing',
@@ -860,7 +860,11 @@ export const CAR_TRAILS: {
 ];
 
 export function getCarModelDef(modelId?: string): CarModelDef {
-  return CAR_MODELS.find((m) => m.id === modelId) || CAR_MODELS[0];
+  return (
+    CAR_MODELS.find((m) => m.id === modelId) ||
+    CAR_MODELS.find((m) => m.id === DEFAULT_CAR_CONFIG.modelId) ||
+    CAR_MODELS[0]
+  );
 }
 
 export function isHoverCarModel(modelId?: string): boolean {
@@ -1079,7 +1083,7 @@ export function getCarPhysicsSpec(modelId?: string): CarPhysicsSpec {
   if (modelId && modelId in CAR_PHYSICS_SPECS) {
     return CAR_PHYSICS_SPECS[modelId as CarModelId];
   }
-  return CAR_PHYSICS_SPECS.race;
+  return CAR_PHYSICS_SPECS[DEFAULT_CAR_CONFIG.modelId];
 }
 
 export function normalizeCarConfig(raw?: Partial<CarConfig> | null): CarConfig {
@@ -1648,7 +1652,7 @@ export function getStarterCosmeticIds(): string[] {
     return getAllCosmeticIds();
   }
   return getAllCosmeticEntries()
-    .filter((e) => e.price === 0)
+    .filter((e) => e.price === 0 || e.id === DEFAULT_CAR_CONFIG.modelId)
     .map((e) => e.id);
 }
 

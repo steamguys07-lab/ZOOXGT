@@ -1286,7 +1286,7 @@ export class MultiplayerManager {
 
       room.carChaosSim = new CarChaosWorld(participants, room.carChaosSettings, true);
       room.matchReadyPlayers.clear();
-      room.matchReadyDeadlineMs = Date.now() + 3600;
+      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 1 ? 8_000 : 800);
       room.introSkipVotes.clear();
 
       const initSnap = this.attachIntroSkipMeta(
@@ -1336,7 +1336,8 @@ export class MultiplayerManager {
         const sim = room.carChaosSim;
         if (!sim) return;
 
-        // Hold intro progression at t=0 until connected players finish shader/GLB prewarm (max 3.6s)
+        // Hold intro progression at t=0 until connected players finish shader/GLB prewarm
+        let forceIntroStartBroadcast = false;
         if (introHoldActive && sim.status === 'intro' && sim.introElapsedMs === 0) {
           let allReady = true;
           for (const pid of room.sockets.keys()) {
@@ -1352,6 +1353,7 @@ export class MultiplayerManager {
             return;
           }
           introHoldActive = false;
+          forceIntroStartBroadcast = true;
           lastTickTime = Date.now() - 16;
           nextTickAt = Date.now() + LOOP_MS;
         }
@@ -1388,8 +1390,9 @@ export class MultiplayerManager {
         }
 
         // ---- slow channel: JSON snapshot (10 Hz while racing, 20 Hz in intro/countdown)
-        const isKeyframe = statusChanged || adv.finishedNow || now - lastKeyframeAt > 5000;
-        const hasCriticalEvents = adv.hasEvents || statusChanged || adv.finishedNow;
+        const isKeyframe =
+          statusChanged || adv.finishedNow || forceIntroStartBroadcast || now - lastKeyframeAt > 5000;
+        const hasCriticalEvents = adv.hasEvents || statusChanged || adv.finishedNow || forceIntroStartBroadcast;
         const jsonInterval = curStatus === 'playing' ? 100 : curStatus === 'finished' ? 250 : 50;
         if (hasCriticalEvents || isKeyframe || now - lastJsonAt >= jsonInterval) {
           lastJsonAt = now;

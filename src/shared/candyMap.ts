@@ -905,9 +905,9 @@ export function getObstaclePropPos(obs: TrackObstacleProp, _elapsed: number): Ve
 }
 
 const BOX_KINDS: CarPowerupKind[] = [
-  'homing_missile', 'turbo', 'bomb', 'shield', 'lightning', 'wrench', 'shockwave',
+  'turbo', 'shield', 'bomb', 'homing_missile', 'lightning', 'wrench', 'shockwave',
 ];
-const MAIN_BOX_ROWS = [0.7, 1.7, 3.3, 5.5, 7.0, 10.6, 12.6, 17.2, 19.6, 22.6, 27.0, 29.0, 32.5, 35.2, 37.0];
+const MAIN_BOX_ROWS = [2.6, 4.4, 6.2, 8.2, 10.6, 12.6, 17.2, 19.6, 22.6, 27.0, 29.0, 32.5, 35.2, 37.0];
 const ALT_BOX_ROWS = [0.22, 0.48, 0.74];
 export const CIRCUIT_ITEM_BOXES: CircuitItemBoxDef[] = [
   ...MAIN_BOX_ROWS.flatMap((n, r) =>

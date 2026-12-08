@@ -7,6 +7,7 @@ import {
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  Quaternion,
   Scene,
   ShadowGenerator,
   StandardMaterial,
@@ -22,6 +23,7 @@ import {
   TrackSample,
   projectToCircuit,
 } from '../shared/candyMap.ts';
+import { makeMudTrapTexture, makeOilSlickTexture } from './babylonCircuitWorld.ts';
 import { buildCandyScenery } from './candyScenery.ts';
 import type {
   CarChaosMatchState,
@@ -137,8 +139,11 @@ interface ProjectileVisual {
 
 interface BombVisual {
   root: TransformNode;
+  bombGroup: TransformNode;
   beacon: Mesh;
   ring: Mesh;
+  oilGroup: TransformNode;
+  mudGroup: TransformNode;
 }
 
 interface LightningVisual {
@@ -219,6 +224,10 @@ export class BabylonCandyWorldBuilder {
   private bombBodyMat: StandardMaterial | null = null;
   private bombFuseMat: StandardMaterial | null = null;
   private bombBeaconMat: StandardMaterial | null = null;
+  private oilPoolMat: StandardMaterial | null = null;
+  private mudPoolMat: StandardMaterial | null = null;
+  private oilBlobMat: StandardMaterial | null = null;
+  private mudClodMat: StandardMaterial | null = null;
   private warnMat: StandardMaterial | null = null;
   private warnRingMat: StandardMaterial | null = null;
   private boltMat: StandardMaterial | null = null;
@@ -634,6 +643,46 @@ export class BabylonCandyWorldBuilder {
     this.bombBodyMat = makeGlowMat('pool_bomb_m', '#1E293B', '#0F172A');
     this.bombFuseMat = makeGlowMat('pool_bfuse_m', '#FACC15', '#D97706');
     this.bombBeaconMat = makeGlowMat('pool_bbeacon_m', '#EF4444', '#FF2222', 1, true);
+
+    const oilDecalTex = makeOilSlickTexture(scene);
+    const mudDecalTex = makeMudTrapTexture(scene);
+    this.textures.push(oilDecalTex, mudDecalTex);
+
+    const oilDecalMat = new StandardMaterial('candy_oil_decal_m', scene);
+    oilDecalMat.diffuseTexture = oilDecalTex;
+    oilDecalMat.opacityTexture = oilDecalTex;
+    oilDecalMat.emissiveTexture = oilDecalTex;
+    oilDecalMat.useAlphaFromDiffuseTexture = true;
+    oilDecalMat.emissiveColor = new Color3(0.75, 0.82, 0.92);
+    oilDecalMat.specularColor = new Color3(0.95, 0.98, 1.0);
+    oilDecalMat.specularPower = 96;
+    oilDecalMat.backFaceCulling = false;
+    oilDecalMat.disableDepthWrite = true;
+    oilDecalMat.zOffset = -5;
+    this.mats.push(oilDecalMat);
+    this.oilPoolMat = oilDecalMat;
+
+    const mudDecalMat = new StandardMaterial('candy_mud_decal_m', scene);
+    mudDecalMat.diffuseTexture = mudDecalTex;
+    mudDecalMat.opacityTexture = mudDecalTex;
+    mudDecalMat.emissiveTexture = mudDecalTex;
+    mudDecalMat.useAlphaFromDiffuseTexture = true;
+    mudDecalMat.emissiveColor = new Color3(0.55, 0.44, 0.34);
+    mudDecalMat.specularColor = new Color3(0.42, 0.36, 0.28);
+    mudDecalMat.specularPower = 48;
+    mudDecalMat.backFaceCulling = false;
+    mudDecalMat.disableDepthWrite = true;
+    mudDecalMat.zOffset = -5;
+    this.mats.push(mudDecalMat);
+    this.mudPoolMat = mudDecalMat;
+
+    const oilBlobMat = makeGlowMat('candy_oil_blob_m', '#0F172A', '#38BDF8');
+    oilBlobMat.specularColor = new Color3(1, 1, 1);
+    oilBlobMat.specularPower = 128;
+    const mudClodMat = makeGlowMat('candy_mud_clod_m', '#6B3E1C', '#3B1E0B');
+    mudClodMat.specularColor = new Color3(0.25, 0.18, 0.12);
+    this.oilBlobMat = oilBlobMat;
+    this.mudClodMat = mudClodMat;
 
     this.warnMat = makeGlowMat('pool_warn_m', '#FACC15', '#EF4444', 0.42, true);
     this.warnRingMat = makeGlowMat('pool_warn_ring_m', '#FEF08A', '#EF4444', 1, true);
@@ -1405,9 +1454,12 @@ export class BabylonCandyWorldBuilder {
         if (!bv) {
           const uid = `bmp_${Math.random().toString(36).slice(2, 7)}`;
           const root = new TransformNode(`bomb_root_${uid}`, scene);
+
+          const bombGroup = new TransformNode(`bomb_grp_${uid}`, scene);
+          bombGroup.parent = root;
           const sphere = MeshBuilder.CreateSphere(`bomb_s_${uid}`, { diameter: 1.08, segments: 12 }, scene);
           sphere.material = this.bombBodyMat;
-          sphere.parent = root;
+          sphere.parent = bombGroup;
 
           const collar = MeshBuilder.CreateCylinder(
             `bomb_c_${uid}`,
@@ -1416,12 +1468,12 @@ export class BabylonCandyWorldBuilder {
           );
           collar.position.y = 0.5;
           collar.material = this.bombFuseMat;
-          collar.parent = root;
+          collar.parent = bombGroup;
 
           const beacon = MeshBuilder.CreateSphere(`bomb_b_${uid}`, { diameter: 0.36, segments: 8 }, scene);
           beacon.position.y = 0.68;
           beacon.material = this.bombBeaconMat;
-          beacon.parent = root;
+          beacon.parent = bombGroup;
 
           const ring = MeshBuilder.CreateTorus(
             `bomb_r_${uid}`,
@@ -1430,18 +1482,124 @@ export class BabylonCandyWorldBuilder {
           );
           ring.position.y = -0.45;
           ring.material = this.bombBeaconMat;
-          ring.parent = root;
+          ring.parent = bombGroup;
 
-          bv = { root, beacon, ring };
+          const oilGroup = new TransformNode(`candy_oil_grp_${uid}`, scene);
+          oilGroup.parent = root;
+          const oilDecal = MeshBuilder.CreatePlane(`candy_oil_decal_${uid}`, { size: 6.6 }, scene);
+          oilDecal.rotation.x = Math.PI * 0.5;
+          oilDecal.bakeCurrentTransformIntoVertices();
+          oilDecal.position.y = -0.02;
+          oilDecal.material = this.oilPoolMat;
+          oilDecal.isPickable = false;
+          oilDecal.parent = oilGroup;
+
+          const oilCore = MeshBuilder.CreateSphere(
+            `candy_oil_core_${uid}`,
+            { diameter: 2.3, segments: 10 },
+            scene,
+          );
+          oilCore.scaling.set(1.15, 0.14, 0.92);
+          oilCore.position.y = 0.02;
+          oilCore.material = this.oilBlobMat;
+          oilCore.isPickable = false;
+          oilCore.parent = oilGroup;
+
+          for (const [ox, oz, od] of [
+            [1.35, 0.72, 0.72],
+            [-1.25, -0.68, 0.64],
+            [0.62, -1.28, 0.52],
+          ]) {
+            const drop = MeshBuilder.CreateSphere(
+              `candy_oil_dr_${uid}_${ox}`,
+              { diameter: od, segments: 8 },
+              scene,
+            );
+            drop.scaling.set(1.1, 0.22, 0.95);
+            drop.position.set(ox, 0.01, oz);
+            drop.material = this.oilBlobMat;
+            drop.isPickable = false;
+            drop.parent = oilGroup;
+          }
+
+          const mudGroup = new TransformNode(`candy_mud_grp_${uid}`, scene);
+          mudGroup.parent = root;
+          const mudDecal = MeshBuilder.CreatePlane(`candy_mud_decal_${uid}`, { size: 7.6 }, scene);
+          mudDecal.rotation.x = Math.PI * 0.5;
+          mudDecal.bakeCurrentTransformIntoVertices();
+          mudDecal.position.y = -0.02;
+          mudDecal.material = this.mudPoolMat;
+          mudDecal.isPickable = false;
+          mudDecal.parent = mudGroup;
+
+          const mudMound = MeshBuilder.CreateSphere(
+            `candy_mud_mound_${uid}`,
+            { diameter: 2.8, segments: 10 },
+            scene,
+          );
+          mudMound.scaling.set(1.18, 0.18, 0.94);
+          mudMound.position.y = 0.04;
+          mudMound.material = this.mudClodMat;
+          mudMound.isPickable = false;
+          mudMound.parent = mudGroup;
+
+          for (const [mx, mz, md] of [
+            [1.45, -0.82, 0.85],
+            [-1.38, 0.78, 0.78],
+            [-0.75, -1.35, 0.65],
+            [0.92, 1.32, 0.62],
+          ]) {
+            const clod = MeshBuilder.CreateSphere(
+              `candy_mud_cl_${uid}_${mx}`,
+              { diameter: md, segments: 7 },
+              scene,
+            );
+            clod.scaling.set(1.15, 0.34, 0.9);
+            clod.position.set(mx, 0.04, mz);
+            clod.material = this.mudClodMat;
+            clod.isPickable = false;
+            clod.parent = mudGroup;
+          }
+
+          bv = { root, bombGroup, beacon, ring, oilGroup, mudGroup };
         } else {
           bv.root.setEnabled(true);
         }
         this.bombPool.set(b.id, bv);
       }
+
+      const kind = b.kind ?? 'bomb';
+      const showBomb = kind === 'bomb';
+      const showOil = kind === 'oil_slick';
+      const showMud = kind === 'mud_trap';
+      if (bv.bombGroup.isEnabled() !== showBomb) bv.bombGroup.setEnabled(showBomb);
+      if (bv.oilGroup.isEnabled() !== showOil) bv.oilGroup.setEnabled(showOil);
+      if (bv.mudGroup.isEnabled() !== showMud) bv.mudGroup.setEnabled(showMud);
+
       bv.root.position.set(b.pos.x, b.pos.y, b.pos.z);
-      const pulse = 0.85 + Math.sin(elapsed * 14) * 0.28;
-      bv.beacon.scaling.setAll(pulse);
-      bv.ring.scaling.set(0.9 + Math.sin(elapsed * 10) * 0.12, 1, 0.9 + Math.sin(elapsed * 10) * 0.12);
+      if (showBomb) {
+        const pulse = 0.85 + Math.sin(elapsed * 14) * 0.28;
+        bv.beacon.scaling.setAll(pulse);
+        bv.ring.scaling.set(0.9 + Math.sin(elapsed * 10) * 0.12, 1, 0.9 + Math.sin(elapsed * 10) * 0.12);
+      } else if (showOil || showMud) {
+        let idHash = 0;
+        for (let hi = 0; hi < b.id.length; hi++) {
+          idHash = (idHash * 31 + b.id.charCodeAt(hi)) | 0;
+        }
+        const stainAngle = ((idHash >>> 0) % 360) * (Math.PI / 180);
+        const surfProj = projectToCircuit(b.pos.x, b.pos.z);
+        const trackYaw = Math.atan2(surfProj.sample.dir.x, surfProj.sample.dir.z);
+        const slopeQuat = Quaternion.RotationYawPitchRoll(
+          trackYaw,
+          -Math.atan(surfProj.sample.slopeY),
+          0,
+        ).multiply(Quaternion.RotationYawPitchRoll(stainAngle, 0, 0));
+        if (showOil) {
+          bv.oilGroup.rotationQuaternion = slopeQuat;
+        } else {
+          bv.mudGroup.rotationQuaternion = slopeQuat;
+        }
+      }
     }
 
     // 4. Pooled Lightning Reticles & Jagged Bolts

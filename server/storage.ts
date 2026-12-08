@@ -36,6 +36,7 @@ interface StoredUser extends PlayerProfile {
   token: string;
   createdAt: string;
   testCoins2000Granted?: boolean;
+  defaultHyperionApplied?: boolean;
 }
 
 interface StoredFriendRequest {
@@ -231,7 +232,15 @@ class StorageService {
               ? u.claimedPassTiers.filter((t) => typeof t === 'number')
               : [];
             u.equippedSkin = normalizeSkin(u.equippedSkin, u.unlockedCosmetics);
+            const rawCarModel = u.equippedCar?.modelId;
             u.equippedCar = normalizeCarConfig(u.equippedCar);
+            if (!u.defaultHyperionApplied) {
+              if (!rawCarModel || rawCarModel === 'race') {
+                u.equippedCar = { ...u.equippedCar, modelId: DEFAULT_CAR_CONFIG.modelId };
+              }
+              u.defaultHyperionApplied = true;
+              migrated = true;
+            }
             u.avatarColor = u.equippedSkin.bodyColor;
             if (!u.testCoins2000Granted) {
               if (typeof u.coins !== 'number' || u.coins < 2000) {
@@ -366,6 +375,7 @@ class StorageService {
       token,
       createdAt: new Date().toISOString(),
       testCoins2000Granted: true,
+      defaultHyperionApplied: true,
     };
 
     this.db.users[id] = user;
@@ -473,6 +483,7 @@ class StorageService {
       token,
       createdAt: new Date().toISOString(),
       testCoins2000Granted: true,
+      defaultHyperionApplied: true,
     };
 
     this.db.users[id] = user;

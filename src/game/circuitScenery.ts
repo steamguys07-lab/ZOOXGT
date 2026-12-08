@@ -371,6 +371,17 @@ export async function buildCircuitSceneryAsync(
         uvs.push((x - GX) / GW + 0.5, 0.5 - (z - GZ) / GW);
         if (!blocked && altRoadClearance(x, z) < 2.2) blocked = true;
       }
+      if (!blocked) {
+        for (const frac of [0.25, 0.5, 0.75]) {
+          const latMid = L0 + (lat2 - L0) * frac;
+          const mx = sp.pos.x + sp.right.x * side * latMid;
+          const mz = sp.pos.z + sp.right.z * side * latMid;
+          if (altRoadClearance(mx, mz) < 2.2) {
+            blocked = true;
+            break;
+          }
+        }
+      }
       rowBlocked.push(blocked);
     }
     for (let i = 0; i < N; i++) {

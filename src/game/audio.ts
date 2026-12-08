@@ -1,5 +1,6 @@
 import {
   CarModelId,
+  DEFAULT_CAR_CONFIG,
   getCarPhysicsSpec,
   WorldId,
 } from '../shared/types.ts';
@@ -765,7 +766,7 @@ class SoundEngine {
     destroyed: boolean,
     drifting = false,
     physicsGear?: number,
-    modelId: CarModelId = 'race',
+    modelId: CarModelId = DEFAULT_CAR_CONFIG.modelId,
   ): void {
     if (this.muted || this.sfxVolume <= 0.01 || destroyed) {
       if (this.ctx) {

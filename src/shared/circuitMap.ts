@@ -781,7 +781,7 @@ const CIRCUIT_RAMPS: TrackRampDef[] = [
 
 // Rows of visible 3D powerup pickups along both the main Grand Prix road and the alternate Canyon/Mud route
 const CIRCUIT_ITEM_BOXES: CircuitItemBoxDef[] = [
-  { id: 'box_r1_l', defaultKind: 'homing_missile', pos: sampleAtMainFrac(0.08, -4.5).pos },
+  { id: 'box_r1_l', defaultKind: 'shockwave', pos: sampleAtMainFrac(0.08, -4.5).pos },
   { id: 'box_r1_c', defaultKind: 'turbo', pos: sampleAtMainFrac(0.08, 0).pos },
   { id: 'box_r1_r', defaultKind: 'bomb', pos: sampleAtMainFrac(0.08, 4.5).pos },
 
@@ -871,7 +871,7 @@ const CIRCUIT_BOOST_PADS: TrackBoostPad[] = [
 
 const CIRCUIT_RAMPS: TrackRampDef[] = [
   { id: 'ramp_start_straight', ...sampleAtMainFrac(2.0/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
-  { id: 'ramp_east_straight', ...sampleAtMainFrac(11.9/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
+  { id: 'ramp_east_straight', ...sampleAtMainFrac(16.5/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
   { id: 'ramp_south_straight', ...sampleAtMainFrac(20.5/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
   { id: 'ramp_south_west', ...sampleAtMainFrac(24.3/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
   { id: 'ramp_west_climb', ...sampleAtMainFrac(28.3/40, 0), width: 7.8, length: 6.5, launchVelY: 9.2, boostSpeed: 25.5 },
@@ -882,7 +882,7 @@ const CIRCUIT_RAMPS: TrackRampDef[] = [
 
 // Rows of visible 3D powerup pickups along both the main Grand Prix road and the alternate Canyon/Mud route
 const CIRCUIT_ITEM_BOXES: CircuitItemBoxDef[] = [
-  { id: 'box_r1_l', defaultKind: 'homing_missile', pos: sampleAtMainFrac(2.6/40, -4.2).pos },
+  { id: 'box_r1_l', defaultKind: 'shockwave', pos: sampleAtMainFrac(2.6/40, -4.2).pos },
   { id: 'box_r1_c', defaultKind: 'turbo', pos: sampleAtMainFrac(2.6/40, 0).pos },
   { id: 'box_r1_r', defaultKind: 'bomb', pos: sampleAtMainFrac(2.6/40, 4.2).pos },
   { id: 'box_r2_l', defaultKind: 'shield', pos: sampleAtMainFrac(5.2/40, -4.2).pos },

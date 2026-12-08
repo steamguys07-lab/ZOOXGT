@@ -12,29 +12,43 @@ export const MAP_ARTWORK: Record<WorldId, string> = {
   lab: '/src/assets/images/map_city_1796326769709.jpg',
 };
 
-export const CIRCUIT_TRACK_META: Record<
-  CircuitTrackId,
-  { id: CircuitTrackId; name: string; subtitle: string; gradient: string }
-> = {
+export interface CircuitTrackMeta {
+  id: CircuitTrackId;
+  name: string;
+  subtitle: string;
+  gradient: string;
+  accentColor: string;
+}
+
+export const CIRCUIT_TRACK_META: Record<CircuitTrackId, CircuitTrackMeta> = {
   classic: {
     id: 'classic',
     name: 'Circuito Gran Premio',
     subtitle: 'Viadotti, scorciatoia & parabolica veloce',
     gradient: 'linear-gradient(135deg, #38BDF8 0%, #1D4ED8 100%)',
+    accentColor: '#38BDF8',
   },
   ring: {
     id: 'ring',
     name: 'Zoox Ring',
     subtitle: 'Lago alpino, villaggio, chicane & tornanti',
     gradient: 'linear-gradient(135deg, #06B6D4 0%, #0F766E 100%)',
+    accentColor: '#22D3EE',
   },
   candy: {
     id: 'candy',
     name: 'Candy World',
-    subtitle: 'Mondo di caramelle, Donut Hairpin & Syrup Canyon',
+    subtitle: 'Caramelle, Donut Hairpin & Syrup Canyon',
     gradient: 'linear-gradient(135deg, #FF7EB6 0%, #7A3CFF 100%)',
+    accentColor: '#FF7EB6',
   },
 };
+
+export const CIRCUIT_TRACK_LIST: CircuitTrackMeta[] = [
+  CIRCUIT_TRACK_META.classic,
+  CIRCUIT_TRACK_META.ring,
+  CIRCUIT_TRACK_META.candy,
+];
 
 interface MapPickerModalProps {
   selectedWorldId?: WorldId;

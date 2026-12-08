@@ -762,17 +762,18 @@ export class SnapshotInterpolator {
     }
     if (targetTimeSec >= last.t) {
       const ex = Math.min(0.45, Math.max(0, targetTimeSec - last.t));
+      const prevProj = projectToCircuit(last.x, last.z);
+      const heightOff = Math.max(0.45, Math.min(4.5, last.y - prevProj.groundY));
       let px = last.x + Math.sin(last.yaw) * last.speed * ex;
       let pz = last.z + Math.cos(last.yaw) * last.speed * ex;
-      let py = last.y;
-      const proj = projectToCircuit(px, pz, false);
+      const proj = projectToCircuit(px, pz, prevProj.onShortcut, prevProj.sample.idx);
       const maxLat = Math.max(1.2, proj.halfWidth - 0.85);
       if (proj.absLateral > maxLat) {
         const sign = proj.signedLateral >= 0 ? 1 : -1;
         px = proj.sample.pos.x + proj.sample.right.x * sign * maxLat;
         pz = proj.sample.pos.z + proj.sample.right.z * sign * maxLat;
       }
-      py = proj.groundY + 0.72;
+      const py = proj.groundY + heightOff;
       return { x: px, y: py, z: pz, yaw: last.yaw, speed: last.speed };
     }
     let i = n - 2;

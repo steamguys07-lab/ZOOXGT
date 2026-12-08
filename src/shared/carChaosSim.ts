@@ -2251,7 +2251,7 @@ export class CarChaosWorld {
             : 'Bomba piazzata dietro di te!',
         1.8,
       );
-      this.pendingEvents.push({ type: 'car_bomb_drop', playerId: car.playerId, pos: bombPos });
+      this.pendingEvents.push({ type: 'car_bomb_drop', playerId: car.playerId, pos: bombPos, label: kind });
       return;
     }
 
@@ -3254,8 +3254,8 @@ export class CarChaosWorld {
       }
 
       const pView = { carHp: c.hp } as PlayerSimState;
-      const useItem = shouldBotUseItem(c.heldItem, pView, difficulty);
-      const useItem2 = !useItem && shouldBotUseItem(c.heldItem2, pView, difficulty);
+      const useItem = shouldBotUseItem(c.heldItem, pView, difficulty, this.raceElapsedMs);
+      const useItem2 = !useItem && shouldBotUseItem(c.heldItem2, pView, difficulty, this.raceElapsedMs);
 
       c.input = {
         moveX: ctrl.steer,
@@ -3461,8 +3461,18 @@ function shouldBotUseItem(
   item: CarPowerupKind | null | undefined,
   p: PlayerSimState,
   difficulty: BotDifficulty,
+  raceElapsedMs = 0,
 ): boolean {
   if (!item) return false;
+  if (
+    raceElapsedMs < 5000 &&
+    (item === 'homing_missile' ||
+      item === 'leader_missile' ||
+      item === 'triple_missile' ||
+      item === 'lightning')
+  ) {
+    return false;
+  }
   const aggroMult = difficulty === 'hard' ? 1.8 : difficulty === 'easy' ? 0.55 : 1.0;
   if (item === 'wrench') return (p.carHp ?? 100) < (difficulty === 'hard' ? 80 : 68);
   if (item === 'shield') return (p.carHp ?? 100) < (difficulty === 'hard' ? 88 : 76);
@@ -3525,7 +3535,7 @@ function computeSmartBotControl(
   carLap: number,
   botIndex: number,
   difficulty: BotDifficulty,
-  modelId: CarModelId = 'race',
+  modelId: CarModelId = DEFAULT_CAR_CONFIG.modelId,
   hasTurbo = false,
 ): { steer: number; moveZ: number } {
   const nMain = CIRCUIT_SAMPLES.length;
@@ -3663,12 +3673,12 @@ export function driveCarChaosBots(
       p.carLap || 1,
       i,
       difficulty,
-      p.carConfig?.modelId || 'race',
+      p.carConfig?.modelId || DEFAULT_CAR_CONFIG.modelId,
       (p.carTurboTimer ?? 0) > 0,
     );
 
-    const useItem = shouldBotUseItem(p.carHeldItem, p, difficulty);
-    const useItem2 = !useItem && shouldBotUseItem(p.carHeldItem2, p, difficulty);
+    const useItem = shouldBotUseItem(p.carHeldItem, p, difficulty, world.raceElapsedMs);
+    const useItem2 = !useItem && shouldBotUseItem(p.carHeldItem2, p, difficulty, world.raceElapsedMs);
 
     world.setInput(id, {
       moveX: ctrl.steer,

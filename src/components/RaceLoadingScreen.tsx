@@ -38,6 +38,7 @@ interface RaceLoadingScreenProps {
   skin: CharacterSkin;
   quality?: GraphicsQuality;
   externalProgress?: number;
+  statusLabel?: string;
   onStageReady?: () => void;
   onCancel?: () => void;
 }
@@ -48,6 +49,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
   skin,
   quality,
   externalProgress,
+  statusLabel,
   onStageReady,
   onCancel,
 }) => {
@@ -82,7 +84,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
       return;
     }
     setVisualProgress(100);
-    const t = window.setTimeout(() => setMounted(false), 260);
+    const t = window.setTimeout(() => setMounted(false), 80);
     return () => window.clearTimeout(t);
   }, [visible]);
 
@@ -95,13 +97,13 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
             ? Math.min(99, Math.max(prev, externalProgress))
             : prev;
         if (target > prev + 0.5) {
-          return Math.min(99, Math.round((prev + (target - prev) * 0.35 + 1.2) * 10) / 10);
+          return Math.min(99, Math.round((prev + (target - prev) * 0.55 + 2.4) * 10) / 10);
         }
-        if (prev >= 93) return prev;
-        const step = prev < 50 ? 4.5 : prev < 80 ? 2.2 : 0.7;
-        return Math.min(93, Math.round((prev + step) * 10) / 10);
+        if (prev >= 95) return prev;
+        const step = prev < 55 ? 8.5 : prev < 85 ? 4.2 : 1.5;
+        return Math.min(95, Math.round((prev + step) * 10) / 10);
       });
-    }, 65);
+    }, 45);
     return () => window.clearInterval(id);
   }, [visible, externalProgress]);
 
@@ -250,7 +252,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
       null,
       'loading_equipped_car',
       {
-        lowDetail: init.effQ === 'low' || isSoft,
+        lowDetail: true,
         disableOutlines: true,
         simplifyPbr: true,
       },
@@ -298,7 +300,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
         driverReady.catch(() => undefined),
         scene.whenReadyAsync(true).catch(() => undefined),
       ]),
-      new Promise<void>((res) => window.setTimeout(res, 550)),
+      new Promise<void>((res) => window.setTimeout(res, 220)),
     ]).then(() => {
       if (disposed || scene.isDisposed) return;
       engine?.resize();
@@ -327,8 +329,8 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
       lastMs = now;
       elapsed += dt;
 
-      // Scroll road dashes backward so the equipped car drives smoothly forward
-      const roadSpeed = 34;
+      // Scroll road dashes backward briskly so the equipped car drives smoothly forward
+      const roadSpeed = 56;
       for (const d of dashes) {
         d.position.z -= roadSpeed * dt;
         if (d.position.z < -30) {
@@ -370,7 +372,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
 
       if (readyToNotify && !notifiedStageReady) {
         framesSinceReady++;
-        if (framesSinceReady >= 3) {
+        if (framesSinceReady >= 1) {
           notifyStageReady();
         }
       }
@@ -426,7 +428,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[55] overflow-hidden bg-[radial-gradient(ellipse_86%_72%_at_50%_45%,#1E60E8_0%,#103399_50%,#06133A_100%)] flex flex-col justify-between transition-opacity duration-250 ${
+      className={`fixed inset-0 z-[55] overflow-hidden bg-[radial-gradient(ellipse_86%_72%_at_50%_45%,#1E60E8_0%,#103399_50%,#06133A_100%)] flex flex-col justify-between transition-opacity duration-75 ${
         visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
     >
@@ -455,14 +457,14 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
         )}
       </div>
 
-      {/* Bottom Progress Bar & "Caricamento" Label Only (No Logo) */}
+      {/* Bottom Progress Bar & Status Label Only (No Logo) */}
       <div className="relative z-10 pb-safe px-safe px-4 pb-6 sm:pb-8 flex flex-col items-center gap-2">
         <p className="font-display text-sm sm:text-base font-extrabold uppercase tracking-[0.22em] text-white text-stroke-sm">
-          Caricamento
+          {statusLabel || 'Caricamento'}
         </p>
         <div className="w-64 sm:w-80 h-3.5 rounded-full bg-[#06133A] border-2 border-[#38BDF8]/80 p-0.5 shadow-[0_4px_0_#07153D] overflow-hidden">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-amber-300 to-yellow-400 transition-[width] duration-150 ease-out"
+            className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-amber-300 to-yellow-400 transition-[width] duration-75 ease-out"
             style={{ width: `${visualProgress}%` }}
           />
         </div>

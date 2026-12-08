@@ -2,33 +2,22 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  CloudFog,
-  CloudLightning,
-  CloudRain,
   Copy,
   Crown,
   Map as MapIcon,
-  Moon,
   Play,
   Send,
   SlidersHorizontal,
-  Sun,
-  Sunset,
   Trophy,
   UserPlus,
   Users,
-  Wind,
   Wrench,
   X,
 } from 'lucide-react';
-import { resolveWorldDef } from '../shared/levels.ts';
 import { setPreferredCircuitTrack } from '../game/circuitTrackPref.ts';
 import {
-  BotDifficulty,
-  CAR_POWERUP_META,
   CarChaosSettings,
   CarConfig,
-  CarPowerupKind,
   CharacterSkin,
   CircuitTimeOfDay,
   CircuitTrackId,
@@ -46,8 +35,10 @@ import {
 } from '../shared/types.ts';
 import { CarGaragePanel } from './CarGaragePanel.tsx';
 import { LobbyLineup3D } from './LobbyLineup3D.tsx';
+import { LobbyRulesScreen } from './LobbyRulesScreen.tsx';
+import { CIRCUIT_TRACK_META } from './MapPickerModal.tsx';
+import { MapSelectScreen } from './MapSelectScreen.tsx';
 import { SkinAvatar } from './SkinAvatar.tsx';
-import { TrackPreviewImage } from './TrackPreviewImage.tsx';
 
 interface LobbyViewProps {
   room: RoomState;
@@ -101,6 +92,7 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
   const [copied, setCopied] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [showGarageModal, setShowGarageModal] = useState(false);
+  const [showMapSelect, setShowMapSelect] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [recentlyInvited, setRecentlyInvited] = useState<Record<string, boolean>>({});
 
@@ -114,22 +106,11 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
   const isFreeForAll = isCarChaos;
   const teamCount = room.mode === 'race4' ? 4 : room.mode === 'race3' ? 3 : 2;
   const teams = Array.from({ length: teamCount }, (_, i) => i);
-  const worldDef = resolveWorldDef(room.worldId);
   const ccCfg = room.carChaosSettings || DEFAULT_CARCHAOS_SETTINGS;
   const activeTrackId: CircuitTrackId =
-    ccCfg.trackId === 'candy' ? 'candy' : ccCfg.trackId === 'ring' ? 'ring' : 'classic';
-  const activeTrackName =
-    activeTrackId === 'candy'
-      ? 'Candy World'
-      : activeTrackId === 'ring'
-        ? 'Zoox Ring'
-        : worldDef.name;
-  const activeTrackDesc =
-    activeTrackId === 'candy'
-      ? 'Candy World · Donut Hairpin & Syrup Canyon'
-      : activeTrackId === 'ring'
-        ? 'Zoox Ring · Lago, Villaggio & Tornanti'
-        : 'Circuito Gran Premio · Rampe & Potenziamenti';
+    ccCfg.trackId && ccCfg.trackId in CIRCUIT_TRACK_META ? ccCfg.trackId : 'classic';
+  const activeTrackMeta = CIRCUIT_TRACK_META[activeTrackId];
+  const activeTrackName = activeTrackMeta.name;
   const handleSelectTrack = (tId: CircuitTrackId) => {
     if (!isHost) return;
     setPreferredCircuitTrack(tId);
@@ -138,8 +119,6 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
   const maxBots = Math.max(0, room.maxPlayers - room.members.length);
   const activeBots = isCarChaos ? Math.min(maxBots, Math.max(0, ccCfg.botCount ?? 0)) : 0;
   const totalParticipants = room.members.length + activeBots;
-  const disabledSet = new Set<CarPowerupKind>(ccCfg.disabledPowerups || []);
-  const botDifficulty: BotDifficulty = ccCfg.botDifficulty || 'medium';
   const weather: CircuitWeather = ccCfg.weather || 'sunny';
   const timeOfDay: CircuitTimeOfDay = ccCfg.timeOfDay || 'day';
   const weatherLabel: Record<CircuitWeather, string> = {
@@ -155,33 +134,47 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
     night: 'Notte',
   };
 
-  const powerupKeys: CarPowerupKind[] = [
-    'homing_missile',
-    'triple_missile',
-    'leader_missile',
-    'bomb',
-    'oil_slick',
-    'mud_trap',
-    'lightning',
-    'shockwave',
-    'turbo',
-    'shield',
-    'wrench',
-  ];
-
-  const togglePowerup = (kind: CarPowerupKind) => {
-    if (!isHost) return;
-    const next = new Set(disabledSet);
-    if (next.has(kind)) next.delete(kind);
-    else next.add(kind);
-    onUpdateConfig({ carChaosSettings: { disabledPowerups: Array.from(next) } });
-  };
-
   const copyInvite = () => {
     navigator.clipboard?.writeText(room.code).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
+
+  if (showDetails) {
+    return (
+      <LobbyRulesScreen
+        room={room}
+        isHost={isHost}
+        ccCfg={ccCfg}
+        maxBots={maxBots}
+        activeBots={activeBots}
+        onUpdateConfig={onUpdateConfig}
+        onBack={() => setShowDetails(false)}
+      />
+    );
+  }
+
+  if (showMapSelect && isHost && isCarChaos) {
+    return (
+      <MapSelectScreen
+        mode="track_only"
+        selectedTrack={activeTrackId}
+        roomMode={room.mode}
+        maxPlayers={room.maxPlayers}
+        weather={weather}
+        timeOfDay={timeOfDay}
+        onChangeTrack={handleSelectTrack}
+        onChangeRoomMode={(mode) => onUpdateConfig({ mode, worldId: 'circuit' })}
+        onChangeWeather={(nextWeather) =>
+          onUpdateConfig({ carChaosSettings: { weather: nextWeather } })
+        }
+        onChangeTimeOfDay={(nextTime) =>
+          onUpdateConfig({ carChaosSettings: { timeOfDay: nextTime } })
+        }
+        onBack={() => setShowMapSelect(false)}
+      />
+    );
+  }
 
   return (
     <div
@@ -263,14 +256,7 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
           <div className="rounded-full border-2 border-[#38BDF8]/70 bg-[#071645]/95 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 sm:gap-2 shadow min-w-0">
             <span
               className="w-2.5 h-2.5 rounded-full border border-white/60 shrink-0"
-              style={{
-                backgroundColor:
-                  activeTrackId === 'candy'
-                    ? '#FF7EB6'
-                    : activeTrackId === 'ring'
-                      ? '#38BDF8'
-                      : worldDef.themeColor,
-              }}
+              style={{ backgroundColor: activeTrackMeta.accentColor }}
             />
             <span className="truncate max-w-[140px] sm:max-w-[200px]">{activeTrackName}</span>
             <span className="hidden md:inline text-sky-300/80">
@@ -281,28 +267,14 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
             </span>
           </div>
           {isHost && isCarChaos && (
-            <div className="rounded-full border-2 border-[#38BDF8]/65 bg-[#071645]/95 p-0.5 flex items-center gap-0.5 shadow">
-              {(
-                [
-                  ['classic', 'Gran Premio'],
-                  ['ring', 'Zoox Ring'],
-                  ['candy', 'Candy World'],
-                ] as const
-              ).map(([tId, lbl]) => (
-                <button
-                  key={tId}
-                  type="button"
-                  onClick={() => handleSelectTrack(tId)}
-                  className={`px-2 sm:px-2.5 py-0.5 rounded-full font-display text-[10px] sm:text-[11px] font-extrabold transition-colors ${
-                    activeTrackId === tId
-                      ? 'bg-amber-400 text-[#06133A]'
-                      : 'text-sky-100/85 hover:bg-white/10'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowMapSelect(true)}
+              className="game-btn game-btn-blue px-2.5 py-1 rounded-full font-display text-[10px] sm:text-[11px] font-extrabold text-stroke-sm flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <MapIcon className="w-3 h-3 text-amber-300 shrink-0" />
+              <span>Scegli Circuito</span>
+            </button>
           )}
         </div>
 
@@ -444,418 +416,6 @@ const LobbyViewInner: React.FC<LobbyViewProps> = ({
           )}
         </div>
       </div>
-
-      {/* Lobby Settings Modal */}
-      {showDetails && (
-        <div className="fixed inset-0 z-40 bg-black/65 flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-[480px] game-panel rounded-2xl overflow-hidden max-h-[88dvh] flex flex-col">
-            <div className="game-panel-header px-4 py-2.5 flex items-center justify-between">
-              <h3 className="font-display text-base sm:text-lg font-extrabold uppercase text-stroke-sm">
-                Impostazioni Partita
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowDetails(false)}
-                className="game-btn game-btn-red w-8 h-8 rounded-lg flex items-center justify-center"
-              >
-                <X className="w-4 h-4 stroke-[3]" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3.5 overflow-y-auto">
-              {!isHost && (
-                <p className="text-xs font-bold text-amber-200 bg-[#06133A]/85 border-2 border-[#07153D] rounded-xl px-3 py-2">
-                  Solo il creatore della stanza può modificare queste impostazioni.
-                </p>
-              )}
-
-              <div>
-                <p className="text-xs font-extrabold text-sky-100 mb-1.5">Capienza Stanza</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      ['carchaos4', '4 Piloti'],
-                      ['carchaos6', '6 Piloti'],
-                      ['carchaos8', '8 Piloti'],
-                    ] as [RoomMode, string][]
-                  ).map(([m, lbl]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      disabled={!isHost}
-                      onClick={() =>
-                        onUpdateConfig({ mode: m, worldId: 'circuit' })
-                      }
-                      className={`game-btn py-2 rounded-lg font-display text-xs font-extrabold text-stroke-sm ${
-                        room.mode === m ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                      } disabled:opacity-60`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs font-extrabold text-sky-100 mb-1.5">Mappa di Gara</p>
-                <div className="w-full rounded-xl border-2 border-[#07153D] bg-[#06133A]/85 p-2 flex items-center gap-3 text-left mb-2">
-                  <div
-                    className="w-16 h-10 rounded-lg border border-[#07153D] overflow-hidden shrink-0"
-                    style={{
-                      background: `linear-gradient(135deg, ${worldDef.skyTop} 0%, ${
-                        activeTrackId === 'candy'
-                          ? '#FF7EB6'
-                          : activeTrackId === 'ring'
-                            ? '#38BDF8'
-                            : worldDef.themeColor
-                      } 100%)`,
-                    }}
-                  >
-                    <TrackPreviewImage
-                      trackId={activeTrackId}
-                      alt={activeTrackName}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[10px] font-extrabold uppercase text-sky-300 flex items-center gap-1">
-                      <MapIcon className="w-3 h-3 text-amber-300" />
-                      {activeTrackDesc}
-                    </p>
-                    <p className="font-display text-sm font-extrabold text-white truncate">
-                      {activeTrackName}
-                    </p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      ['classic', 'Gran Premio'],
-                      ['ring', 'Zoox Ring'],
-                      ['candy', 'Candy World'],
-                    ] as const
-                  ).map(([tId, tLbl]) => (
-                    <button
-                      key={tId}
-                      type="button"
-                      disabled={!isHost}
-                      onClick={() => handleSelectTrack(tId)}
-                      className={`game-btn py-1.5 px-1 rounded-lg font-display text-[11px] font-extrabold text-stroke-sm ${
-                        activeTrackId === tId ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                      } disabled:opacity-60`}
-                    >
-                      {tLbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <p className="text-xs font-extrabold text-sky-100 mb-1.5">Formato Gara</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        ['standard', 'Gara Classica'],
-                        ['knockout', 'Eliminazione (KO)'],
-                      ] as const
-                    ).map(([fmt, lbl]) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => onUpdateConfig({ carChaosSettings: { raceFormat: fmt } })}
-                        className={`game-btn py-1.5 rounded-lg font-display text-xs font-extrabold text-stroke-sm ${
-                          (ccCfg.raceFormat || 'standard') === fmt
-                            ? 'game-btn-yellow'
-                            : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {ccCfg.raceFormat === 'knockout' ? (
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <p className="text-xs font-extrabold text-sky-100">Eliminazione Ultimo Ogni</p>
-                      <span className="text-[10px] font-bold text-rose-300">
-                        Finché resta 1 solo vincitore
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-4 gap-2">
-                      {([15, 20, 25, 30] as const).map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          disabled={!isHost}
-                          onClick={() =>
-                            onUpdateConfig({ carChaosSettings: { knockoutIntervalSec: sec } })
-                          }
-                          className={`game-btn py-1.5 rounded-lg font-mono-num text-xs font-extrabold text-stroke-sm ${
-                            (ccCfg.knockoutIntervalSec ?? 20) === sec
-                              ? 'game-btn-yellow'
-                              : 'bg-[#06133A]/85 text-white'
-                          } disabled:opacity-60`}
-                        >
-                          {sec}s
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <p className="text-xs font-extrabold text-sky-100 mb-1.5">Numero di Giri</p>
-                    <div className="grid grid-cols-3 gap-2">
-                      {([2, 3, 5] as const).map((laps) => (
-                        <button
-                          key={laps}
-                          type="button"
-                          disabled={!isHost}
-                          onClick={() => onUpdateConfig({ carChaosSettings: { laps } })}
-                          className={`game-btn py-1.5 rounded-lg font-display text-xs font-extrabold text-stroke-sm ${
-                            ccCfg.laps === laps ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                          } disabled:opacity-60`}
-                        >
-                          {laps} Giri
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <p className="text-xs font-extrabold text-sky-100 mb-1.5">Durata Massima</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {([3, 5, 7] as const).map((min) => (
-                      <button
-                        key={min}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() =>
-                          onUpdateConfig({ carChaosSettings: { durationMinutes: min } })
-                        }
-                        className={`game-btn py-1.5 rounded-lg font-display text-xs font-extrabold text-stroke-sm ${
-                          ccCfg.durationMinutes === min
-                            ? 'game-btn-yellow'
-                            : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        {min} Min
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Bot CPU Count & Difficulty */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <p className="text-xs font-extrabold text-sky-100">Bot CPU in Pista</p>
-                    <span className="font-mono-num text-[11px] font-extrabold text-amber-300">
-                      {activeBots} / {maxBots} slot liberi
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {Array.from({ length: maxBots + 1 }, (_, n) => n).map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => onUpdateConfig({ carChaosSettings: { botCount: n } })}
-                        className={`game-btn py-1.5 rounded-lg font-display text-[11px] font-extrabold text-stroke-sm ${
-                          activeBots === n ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        {n === 0 ? 'Nessuno' : `${n} Bot`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <p className="text-xs font-extrabold text-sky-100">Difficoltà Bot</p>
-                    <p className="text-[10px] font-bold text-sky-200/90 truncate">
-                      {botDifficulty === 'easy'
-                        ? 'Auto più lente e guida morbida'
-                        : botDifficulty === 'hard'
-                          ? 'Bolidi veloci e guida aggressiva'
-                          : 'Auto bilanciate e ritmo medio'}
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        ['easy', 'Facile'],
-                        ['medium', 'Media'],
-                        ['hard', 'Difficile'],
-                      ] as [BotDifficulty, string][]
-                    ).map(([diff, lbl]) => (
-                      <button
-                        key={diff}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => onUpdateConfig({ carChaosSettings: { botDifficulty: diff } })}
-                        className={`game-btn py-1.5 rounded-lg font-display text-xs font-extrabold text-stroke-sm ${
-                          botDifficulty === diff ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-
-                {/* Weather & Time of Day */}
-                <div>
-                  <p className="text-xs font-extrabold text-sky-100 mb-1.5">Meteo in Pista</p>
-                  <div className="grid grid-cols-3 min-[420px]:grid-cols-5 gap-1.5">
-                    {(
-                      [
-                        ['sunny', 'Solare', Sun],
-                        ['rain', 'Pioggia', CloudRain],
-                        ['storm', 'Tempesta', CloudLightning],
-                        ['windy', 'Vento', Wind],
-                        ['foggy', 'Nebbia', CloudFog],
-                      ] as const
-                    ).map(([wKey, wLbl, IconComp]) => (
-                      <button
-                        key={wKey}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => onUpdateConfig({ carChaosSettings: { weather: wKey } })}
-                        className={`game-btn py-1.5 px-1 rounded-lg font-display text-[11px] font-extrabold text-stroke-sm flex flex-col items-center justify-center gap-0.5 ${
-                          weather === wKey ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        <IconComp className="w-3.5 h-3.5" />
-                        <span>{wLbl}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-xs font-extrabold text-sky-100 mb-1.5">Momento della Giornata</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        ['day', 'Giorno', Sun],
-                        ['sunset', 'Tramonto', Sunset],
-                        ['night', 'Notte', Moon],
-                      ] as const
-                    ).map(([tKey, tLbl, IconComp]) => (
-                      <button
-                        key={tKey}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => onUpdateConfig({ carChaosSettings: { timeOfDay: tKey } })}
-                        className={`game-btn py-1.5 rounded-lg font-display text-xs font-extrabold text-stroke-sm flex items-center justify-center gap-1.5 ${
-                          timeOfDay === tKey ? 'game-btn-yellow' : 'bg-[#06133A]/85 text-white'
-                        } disabled:opacity-60`}
-                      >
-                        <IconComp className="w-3.5 h-3.5" />
-                        <span>{tLbl}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Weapon & Powerup Toggles */}
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <p className="text-xs font-extrabold text-sky-100">Oggetti &amp; Armi in Pista</p>
-                    {isHost && (
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateConfig({
-                              carChaosSettings: {
-                                disabledPowerups: [
-                                  'homing_missile',
-                                  'triple_missile',
-                                  'leader_missile',
-                                  'bomb',
-                                  'oil_slick',
-                                  'mud_trap',
-                                  'lightning',
-                                  'shockwave',
-                                ],
-                              },
-                            })
-                          }
-                          className="px-2 py-0.5 rounded bg-[#06133A] border border-sky-400/40 text-[10px] font-extrabold text-sky-200"
-                        >
-                          Senza Armi
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateConfig({ carChaosSettings: { disabledPowerups: [] } })}
-                          className="px-2 py-0.5 rounded bg-[#06133A] border border-emerald-400/50 text-[10px] font-extrabold text-emerald-300"
-                        >
-                          Attiva Tutti
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {powerupKeys.map((kind) => {
-                      const meta = CAR_POWERUP_META[kind];
-                      const enabled = !disabledSet.has(kind);
-                      return (
-                        <button
-                          key={kind}
-                          type="button"
-                          disabled={!isHost}
-                          onClick={() => togglePowerup(kind)}
-                          className={`px-2.5 py-1.5 rounded-xl border-2 flex items-center justify-between gap-2 text-left transition-all ${
-                            enabled
-                              ? 'bg-[#081F5C]/95 border-[#38BDF8]/70 text-white'
-                              : 'bg-slate-900/75 border-slate-700 text-slate-400 opacity-75'
-                          } disabled:opacity-60`}
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: enabled ? meta.color : '#64748B' }}
-                            />
-                            <span
-                              className={`font-display text-[11px] font-extrabold truncate ${
-                                !enabled ? 'line-through' : ''
-                              }`}
-                            >
-                              {meta.name}
-                            </span>
-                          </div>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
-                              enabled ? 'bg-emerald-500/25 text-emerald-300' : 'bg-rose-500/25 text-rose-300'
-                            }`}
-                          >
-                            {enabled ? 'ON' : 'OFF'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowDetails(false)}
-                className="game-btn game-btn-yellow w-full py-2.5 rounded-xl font-display font-extrabold uppercase text-sm text-stroke-sm"
-              >
-                Fatto
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Invite Friends Modal Inside Private Lobby */}
       {showInviteModal && onInviteFriend && (

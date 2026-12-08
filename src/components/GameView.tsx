@@ -30,6 +30,7 @@ import { GameEngine } from '../game/GameEngine.ts';
 import { soundEngine } from '../game/audio.ts';
 import { setTrackPreviewPaused } from '../game/trackPreviewCapture.ts';
 import { getActiveServerInfo } from '../services/api.ts';
+import { INTRO_CAR_STEP_SEC, INTRO_TRACK_PHASE_SEC } from '../shared/carChaosSim.ts';
 import { resolveWorldDef } from '../shared/levels.ts';
 import {
   BotDifficulty,
@@ -150,7 +151,6 @@ export const GameView: React.FC<GameViewProps> = ({
   const carCamScaleRef = useRef(carCamScale);
   carCamScaleRef.current = carCamScale;
   const [sceneReady, setSceneReady] = useState(false);
-  const [loadingStageReady, setLoadingStageReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(8);
   const [hudSnap, setHudSnap] = useState<MatchSnapshot | null>(initialSnapshot || null);
   const [activeId, setActiveId] = useState(localPlayerId);
@@ -187,14 +187,11 @@ export const GameView: React.FC<GameViewProps> = ({
     };
   }, []);
 
-  // Reset loading stage state when starting a new match and guarantee fallback within 700ms
+  // Reset loading state when starting a new match
   useEffect(() => {
     setSceneReady(false);
     setLoadProgress(8);
-    setLoadingStageReady(false);
     setLocalSkipVoted(false);
-    const t = window.setTimeout(() => setLoadingStageReady(true), 700);
-    return () => window.clearTimeout(t);
   }, [
     worldId,
     mode,
@@ -206,7 +203,7 @@ export const GameView: React.FC<GameViewProps> = ({
     isLocalMode,
   ]);
 
-  // Keep latest multiplayer snapshot fresh even during the brief loading-car stage init
+  // Keep latest multiplayer snapshot fresh while scene initializes
   useEffect(() => {
     latestBufferedSnapRef.current = initialSnapshot || null;
     if (isLocalMode || !subscribeSnapshot) return;
@@ -216,7 +213,6 @@ export const GameView: React.FC<GameViewProps> = ({
   }, [isLocalMode, subscribeSnapshot, initialSnapshot]);
 
   useEffect(() => {
-    if (!loadingStageReady) return;
     const container = containerRef.current;
     if (!container) return;
     setSceneReady(false);
@@ -315,7 +311,6 @@ export const GameView: React.FC<GameViewProps> = ({
       engineRef.current = null;
     };
   }, [
-    loadingStageReady,
     worldId,
     mode,
     botCount,
@@ -460,14 +455,15 @@ export const GameView: React.FC<GameViewProps> = ({
     for (const proj of cc.projectiles) {
       if (
         (proj.kind !== 'homing_missile' && proj.kind !== 'leader_missile') ||
-        proj.ownerId === activeId
+        proj.ownerId === activeId ||
+        (proj.targetId && proj.targetId !== activeId)
       ) {
         continue;
       }
       const toMissileX = proj.pos.x - localPlayer.pos.x;
       const toMissileZ = proj.pos.z - localPlayer.pos.z;
       const dist = Math.hypot(toMissileX, toMissileZ);
-      if (dist > 145) continue;
+      if (dist > 115) continue;
       const invDist = 1 / Math.max(0.05, dist);
       const carDot = (toMissileX * fwdX + toMissileZ * fwdZ) * invDist;
       const mFwdX = Math.sin(proj.yaw);
@@ -475,7 +471,7 @@ export const GameView: React.FC<GameViewProps> = ({
       const missileDot = (-toMissileX * mFwdX - toMissileZ * mFwdZ) * invDist;
       const isRearThreat =
         (proj.targetId === activeId && carDot < 0.25) ||
-        (carDot < 0.1 && missileDot > 0.3);
+        (!proj.targetId && carDot < 0.1 && missileDot > 0.3);
       if (isRearThreat && (incomingMissileDist === null || dist < incomingMissileDist)) {
         incomingMissileDist = dist;
       }
@@ -512,8 +508,8 @@ export const GameView: React.FC<GameViewProps> = ({
       ? [...hudSnap.players].sort((a, b) => a.slotIndex - b.slotIndex)
       : [];
   const introElapsedSec = (cc?.introElapsedMs ?? 0) / 1000;
-  const introTrackPhase = 1.55;
-  const introCarStep = 1.45;
+  const introTrackPhase = INTRO_TRACK_PHASE_SEC;
+  const introCarStep = INTRO_CAR_STEP_SEC;
   const introCarsEnd = introTrackPhase + Math.max(1, sortedIntroPlayers.length) * introCarStep;
   const activeIntroIdx =
     isIntro && introElapsedSec >= introTrackPhase && introElapsedSec < introCarsEnd
@@ -544,6 +540,13 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   }, [isIntro, localSkipVoted]);
 
+  const isWaitingSync =
+    !isLocalMode &&
+    sceneReady &&
+    Boolean(cc) &&
+    isIntro &&
+    (cc?.introElapsedMs ?? 0) <= 0;
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F172A] text-white">
       {/* Isolated WebGL mount container */}
@@ -551,12 +554,12 @@ export const GameView: React.FC<GameViewProps> = ({
 
       {/* Pre-intro Animated Equipped Car Loading Screen */}
       <RaceLoadingScreen
-        visible={!sceneReady}
+        visible={!sceneReady || isWaitingSync}
         carConfig={carConfig}
         skin={skin}
         quality={quality}
-        externalProgress={loadProgress}
-        onStageReady={() => setLoadingStageReady(true)}
+        externalProgress={sceneReady ? 100 : loadProgress}
+        statusLabel={isWaitingSync ? 'Sincronizzazione piloti...' : 'Caricamento'}
         onCancel={onExitToMenu}
       />
 

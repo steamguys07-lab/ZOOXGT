@@ -27,13 +27,13 @@ import { GameView } from './components/GameView.tsx';
 import { LobbyPanorama3D } from './components/LobbyPanorama3D.tsx';
 import { LobbyView } from './components/LobbyView.tsx';
 import { CIRCUIT_TRACK_META } from './components/MapPickerModal.tsx';
+import { MapSelectScreen } from './components/MapSelectScreen.tsx';
 import {
   PlayHubScreen,
   ProfileScreen,
   SettingsScreen,
 } from './components/ModalsAndScreens.tsx';
 import { SkinAvatar } from './components/SkinAvatar.tsx';
-import { SoloSetupModal } from './components/SoloSetupModal.tsx';
 import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
 import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
@@ -197,6 +197,17 @@ function loadCachedProfile(): PlayerProfile | null {
     } catch {
       if (coins < 2000) coins = 2000;
     }
+    let equippedCar = normalizeCarConfig(parsed.equippedCar);
+    try {
+      if (localStorage.getItem('cc_default_car_hyperion_v1') !== '1') {
+        if (!parsed.equippedCar || parsed.equippedCar.modelId === 'race') {
+          equippedCar = { ...equippedCar, modelId: DEFAULT_CAR_CONFIG.modelId };
+        }
+        localStorage.setItem('cc_default_car_hyperion_v1', '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
     return {
       id: parsed.id,
       username: parsed.username,
@@ -211,7 +222,7 @@ function loadCachedProfile(): PlayerProfile | null {
       unlockedCosmetics: unlocked,
       claimedPassTiers: Array.isArray(parsed.claimedPassTiers) ? parsed.claimedPassTiers : [],
       equippedSkin: skin,
-      equippedCar: normalizeCarConfig(parsed.equippedCar),
+      equippedCar,
       isGuest: parsed.isGuest ?? true,
     };
   } catch {
@@ -277,6 +288,7 @@ class CanvasErrorBoundary extends React.Component<
 type Screen =
   | 'home'
   | 'play'
+  | 'maps'
   | 'friends'
   | 'customize'
   | 'battlepass'
@@ -390,7 +402,6 @@ export default function App() {
     localStorage.getItem('cc_solo_fmt') === 'knockout' ? 'knockout' : 'standard',
   );
   const [soloKnockoutInterval, setSoloKnockoutInterval] = useState<CarChaosKnockoutIntervalSec>(20);
-  const [showSoloSetupModal, setShowSoloSetupModal] = useState(false);
 
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const pwa = usePWAInstall();
@@ -1454,6 +1465,33 @@ export default function App() {
         />
       )}
 
+      {screen === 'maps' && (
+        <MapSelectScreen
+          selectedTrack={soloTrack}
+          withBots={soloWithBots}
+          botCount={soloBotCount}
+          botDifficulty={soloBotDifficulty}
+          raceFormat={soloRaceFormat}
+          knockoutIntervalSec={soloKnockoutInterval}
+          onChangeTrack={(trackId) => {
+            setSoloTrack(trackId);
+            setPreferredCircuitTrack(trackId);
+          }}
+          onChangeWithBots={(withBots) => setSoloWithBots(withBots)}
+          onChangeBotCount={(cnt) => setSoloBotCount(cnt)}
+          onChangeBotDifficulty={(diff) => {
+            setSoloBotDifficulty(diff);
+            localStorage.setItem('cc_solo_bot_diff', diff);
+          }}
+          onChangeRaceFormat={(fmt) => {
+            setSoloRaceFormat(fmt);
+            localStorage.setItem('cc_solo_fmt', fmt);
+          }}
+          onChangeKnockoutInterval={(sec) => setSoloKnockoutInterval(sec)}
+          onBack={() => setScreen('home')}
+        />
+      )}
+
       {screen === 'profile' && (
         <ProfileScreen
           profile={profile}
@@ -1748,7 +1786,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     soundEngine.unlock();
-                    setShowSoloSetupModal(true);
+                    setScreen('maps');
                   }}
                   style={{ background: CIRCUIT_TRACK_META[soloTrack].gradient }}
                   className="group relative rounded-2xl overflow-hidden border-[2.5px] border-[#07153D] shadow-[0_5px_0_#07153D] active:translate-y-0.5 transition-all hover:brightness-105 w-[184px] sm:w-[244px] compact-h:w-[172px] h-[94px] sm:h-[126px] compact-h:h-[68px] text-left shrink-0"
@@ -1809,34 +1847,6 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
-
-      {/* Map & Mode Selector Window */}
-      {showSoloSetupModal && (
-        <SoloSetupModal
-          selectedTrack={soloTrack}
-          withBots={soloWithBots}
-          botCount={soloBotCount}
-          botDifficulty={soloBotDifficulty}
-          raceFormat={soloRaceFormat}
-          knockoutIntervalSec={soloKnockoutInterval}
-          onChangeTrack={(trackId) => {
-            setSoloTrack(trackId);
-            setPreferredCircuitTrack(trackId);
-          }}
-          onChangeWithBots={(withBots) => setSoloWithBots(withBots)}
-          onChangeBotCount={(cnt) => setSoloBotCount(cnt)}
-          onChangeBotDifficulty={(diff) => {
-            setSoloBotDifficulty(diff);
-            localStorage.setItem('cc_solo_bot_diff', diff);
-          }}
-          onChangeRaceFormat={(fmt) => {
-            setSoloRaceFormat(fmt);
-            localStorage.setItem('cc_solo_fmt', fmt);
-          }}
-          onChangeKnockoutInterval={(sec) => setSoloKnockoutInterval(sec)}
-          onClose={() => setShowSoloSetupModal(false)}
-        />
       )}
 
       {/* Drag-and-Drop Touch Control Layout Editor */}

@@ -1005,7 +1005,7 @@ function drawOrganicSplatPath(
   ctx.closePath();
 }
 
-function makeOilSlickTexture(scene: Scene): DynamicTexture {
+export function makeOilSlickTexture(scene: Scene): DynamicTexture {
   const tex = new DynamicTexture('circuit_oil_decal_tex', { width: 512, height: 512 }, scene, false);
   tex.hasAlpha = true;
   tex.wrapU = 0;
@@ -1093,7 +1093,7 @@ function makeOilSlickTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-function makeMudTrapTexture(scene: Scene): DynamicTexture {
+export function makeMudTrapTexture(scene: Scene): DynamicTexture {
   const tex = new DynamicTexture('circuit_mud_decal_tex', { width: 512, height: 512 }, scene, false);
   tex.hasAlpha = true;
   tex.wrapU = 0;
@@ -1345,6 +1345,8 @@ export class BabylonCircuitWorldBuilder {
   private bombBeaconMat: StandardMaterial | null = null;
   private oilPoolMat: StandardMaterial | null = null;
   private mudPoolMat: StandardMaterial | null = null;
+  private oilBlobMat: StandardMaterial | null = null;
+  private mudClodMat: StandardMaterial | null = null;
   private warnMat: StandardMaterial | null = null;
   private warnRingMat: StandardMaterial | null = null;
   private boltMat: StandardMaterial | null = null;
@@ -1826,6 +1828,7 @@ export class BabylonCircuitWorldBuilder {
         for (let i = zone.startIdx; i <= zone.endIdx; i += 6) {
           const s = spline[i];
           for (const latR of [zone.minLatRatio, zone.maxLatRatio]) {
+            if (Math.abs(latR) < 0.7) continue;
             const stake = MeshBuilder.CreateCylinder(
               `mud_stake_${zone.id}_${i}_${latR}`,
               { height: 0.9, diameter: 0.24, tessellation: 6 },
@@ -2493,7 +2496,8 @@ export class BabylonCircuitWorldBuilder {
 
     for (const rp of CIRCUIT_RAMPS) {
       const rampNode = new TransformNode(`ramp_node_${rp.id}`, scene);
-      rampNode.position.set(rp.pos.x, rp.pos.y + 0.04, rp.pos.z);
+      const lipLift = rp.slopeY < 0 ? Math.abs(rp.slopeY) * (rp.length * 0.5) + 0.05 : 0.05;
+      rampNode.position.set(rp.pos.x, rp.pos.y + lipLift, rp.pos.z);
       rampNode.rotationQuaternion = Quaternion.RotationYawPitchRoll(rp.yaw, -Math.atan(rp.slopeY), 0);
       this.nodes.push(rampNode);
 
@@ -3334,12 +3338,12 @@ export class BabylonCircuitWorldBuilder {
     oilDecalMat.opacityTexture = oilDecalTex;
     oilDecalMat.emissiveTexture = oilDecalTex;
     oilDecalMat.useAlphaFromDiffuseTexture = true;
-    oilDecalMat.emissiveColor = new Color3(0.45, 0.48, 0.54);
+    oilDecalMat.emissiveColor = new Color3(0.75, 0.82, 0.92);
     oilDecalMat.specularColor = new Color3(0.95, 0.98, 1.0);
     oilDecalMat.specularPower = 96;
     oilDecalMat.backFaceCulling = false;
     oilDecalMat.disableDepthWrite = true;
-    oilDecalMat.zOffset = -3;
+    oilDecalMat.zOffset = -5;
     this.mats.push(oilDecalMat);
     this.oilPoolMat = oilDecalMat;
 
@@ -3348,14 +3352,22 @@ export class BabylonCircuitWorldBuilder {
     mudDecalMat.opacityTexture = mudDecalTex;
     mudDecalMat.emissiveTexture = mudDecalTex;
     mudDecalMat.useAlphaFromDiffuseTexture = true;
-    mudDecalMat.emissiveColor = new Color3(0.32, 0.28, 0.24);
+    mudDecalMat.emissiveColor = new Color3(0.55, 0.44, 0.34);
     mudDecalMat.specularColor = new Color3(0.42, 0.36, 0.28);
     mudDecalMat.specularPower = 48;
     mudDecalMat.backFaceCulling = false;
     mudDecalMat.disableDepthWrite = true;
-    mudDecalMat.zOffset = -3;
+    mudDecalMat.zOffset = -5;
     this.mats.push(mudDecalMat);
     this.mudPoolMat = mudDecalMat;
+
+    const oilBlobMat = makeGlowMat('pool_oil_blob_m', '#0F172A', '#38BDF8');
+    oilBlobMat.specularColor = new Color3(1, 1, 1);
+    oilBlobMat.specularPower = 128;
+    const mudClodMat = makeGlowMat('pool_mud_clod_m', '#6B3E1C', '#3B1E0B');
+    mudClodMat.specularColor = new Color3(0.25, 0.18, 0.12);
+    this.oilBlobMat = oilBlobMat;
+    this.mudClodMat = mudClodMat;
 
     this.warnMat = makeGlowMat('pool_warn_m', '#FACC15', '#EF4444', 0.42, true);
     this.warnRingMat = makeGlowMat('pool_warn_ring_m', '#FEF08A', '#EF4444', 1, true);
@@ -3669,7 +3681,7 @@ export class BabylonCircuitWorldBuilder {
   ): Promise<void> {
     const scene = this.sceneRef;
     if (!scene || scene.isDisposed || !itemBoxes || itemBoxes.length === 0) return;
-    const checkpoint = createFrameBudget(5, () => Boolean(isCancelled?.() || scene.isDisposed));
+    const checkpoint = createFrameBudget(16, () => Boolean(isCancelled?.() || scene.isDisposed));
     for (const box of itemBoxes) {
       if (this.itemBoxPool.has(box.id)) continue;
       const root = new TransformNode(`ibox_root_${box.id}`, scene);
@@ -4165,27 +4177,84 @@ export class BabylonCircuitWorldBuilder {
           bombRing.material = this.bombBeaconMat;
           bombRing.parent = bombGroup;
 
-          // Sub-group B: Realistic Organic Oil Slick Stain Decal (root y = groundY + 0.14 -> -0.07 sits cleanly on asphalt)
+          // Sub-group B: Realistic Organic Oil Slick Stain Decal + glossy 3D oil drops
           const oilGroup = new TransformNode(`oil_grp_${uid}`, scene);
           oilGroup.parent = root;
-          const oilDecal = MeshBuilder.CreatePlane(`oil_decal_${uid}`, { size: 6.2 }, scene);
+          const oilDecal = MeshBuilder.CreatePlane(`oil_decal_${uid}`, { size: 6.6 }, scene);
           oilDecal.rotation.x = Math.PI * 0.5;
           oilDecal.bakeCurrentTransformIntoVertices();
-          oilDecal.position.y = -0.07;
+          oilDecal.position.y = -0.02;
           oilDecal.material = this.oilPoolMat;
           oilDecal.isPickable = false;
           oilDecal.parent = oilGroup;
 
-          // Sub-group C: Realistic Organic Mud Trap Splatter Decal
+          const oilCore = MeshBuilder.CreateSphere(
+            `oil_core_${uid}`,
+            { diameter: 2.3, segments: 10 },
+            scene,
+          );
+          oilCore.scaling.set(1.15, 0.14, 0.92);
+          oilCore.position.y = 0.02;
+          oilCore.material = this.oilBlobMat;
+          oilCore.isPickable = false;
+          oilCore.parent = oilGroup;
+
+          for (const [ox, oz, od] of [
+            [1.35, 0.72, 0.72],
+            [-1.25, -0.68, 0.64],
+            [0.62, -1.28, 0.52],
+          ]) {
+            const drop = MeshBuilder.CreateSphere(
+              `oil_dr_${uid}_${ox}`,
+              { diameter: od, segments: 8 },
+              scene,
+            );
+            drop.scaling.set(1.1, 0.22, 0.95);
+            drop.position.set(ox, 0.01, oz);
+            drop.material = this.oilBlobMat;
+            drop.isPickable = false;
+            drop.parent = oilGroup;
+          }
+
+          // Sub-group C: Realistic Organic Mud Trap Splatter Decal + 3D mud mounds
           const mudGroup = new TransformNode(`mud_grp_${uid}`, scene);
           mudGroup.parent = root;
-          const mudDecal = MeshBuilder.CreatePlane(`mud_decal_${uid}`, { size: 7.4 }, scene);
+          const mudDecal = MeshBuilder.CreatePlane(`mud_decal_${uid}`, { size: 7.6 }, scene);
           mudDecal.rotation.x = Math.PI * 0.5;
           mudDecal.bakeCurrentTransformIntoVertices();
-          mudDecal.position.y = -0.07;
+          mudDecal.position.y = -0.02;
           mudDecal.material = this.mudPoolMat;
           mudDecal.isPickable = false;
           mudDecal.parent = mudGroup;
+
+          const mudMound = MeshBuilder.CreateSphere(
+            `mud_mound_${uid}`,
+            { diameter: 2.8, segments: 10 },
+            scene,
+          );
+          mudMound.scaling.set(1.18, 0.18, 0.94);
+          mudMound.position.y = 0.04;
+          mudMound.material = this.mudClodMat;
+          mudMound.isPickable = false;
+          mudMound.parent = mudGroup;
+
+          for (const [mx, mz, md] of [
+            [1.45, -0.82, 0.85],
+            [-1.38, 0.78, 0.78],
+            [-0.75, -1.35, 0.65],
+            [0.92, 1.32, 0.62],
+          ]) {
+            const clod = MeshBuilder.CreateSphere(
+              `mud_cl_${uid}_${mx}`,
+              { diameter: md, segments: 7 },
+              scene,
+            );
+            clod.scaling.set(1.15, 0.34, 0.9);
+            clod.position.set(mx, 0.04, mz);
+            clod.material = this.mudClodMat;
+            clod.isPickable = false;
+            clod.parent = mudGroup;
+          }
 
           bv = { root, bombGroup, beacon, bombRing, oilGroup, mudGroup };
         } else {

@@ -309,27 +309,27 @@
 }
 
 .zoox-streak {
-  animation: zooxStreakSlide 1.4s linear infinite;
+  animation: zooxStreakSlide 0.85s linear infinite;
 }
 
 .zoox-streak-delay-1 {
-  animation-delay: 0.25s;
+  animation-delay: 0.15s;
 }
 
 .zoox-streak-delay-2 {
-  animation-delay: 0.55s;
+  animation-delay: 0.35s;
 }
 
 .zoox-streak-delay-3 {
-  animation-delay: 0.85s;
+  animation-delay: 0.55s;
 }
 
 .zoox-shine-sweep {
-  animation: zooxShineSweep 1.35s ease-in-out infinite;
+  animation: zooxShineSweep 1.1s ease-in-out infinite;
 }
 
 .zoox-progress-fill {
-  animation: zooxProgressFill 1.1s ease-out forwards;
+  animation: zooxProgressFill 0.55s ease-out forwards;
 }
 
 @keyframes notifySlideInRight {

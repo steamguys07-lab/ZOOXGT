@@ -56,6 +56,8 @@ import { PhysicsWorld, PlayerInitConfig } from '../shared/physics.ts';
 import {
   ANIMAL_CHARACTERS,
   BotDifficulty,
+  CarBombKind,
+  CarBombState,
   CarChaosKnockoutIntervalSec,
   CarChaosRaceFormat,
   CarConfig,
@@ -287,13 +289,30 @@ export class GameEngine {
     maxLife: number;
     expiresAt: number;
   }> = [];
+  private optimisticBombs: Array<{
+    id: string;
+    kind: CarBombKind;
+    ownerId: string;
+    pos: { x: number; y: number; z: number };
+    armTimer: number;
+    expiresAt: number;
+  }> = [];
+  private knownLocalProjIds: Set<string> = new Set();
+  private knownLocalBombIds: Set<string> = new Set();
+  private knownLocalSwIds: Set<string> = new Set();
   private optimisticSeq = 1;
   private lastOptBoxTime = 0;
   private lastOptMissileTime = 0;
+  private lastOptHazardTime = 0;
   private lastOptShockwaveTime = 0;
   private lastOptTurboTime = 0;
   private lastOptRepairTime = 0;
   private lastOptShieldTime = 0;
+  private lastOptUseSlot1Time = 0;
+  private lastOptUseSlot2Time = 0;
+  private measuredRttMs = 45;
+  private lastHudCountdown = -1;
+  private lastHudIntroActive = false;
   private localHitPulseUntil = 0;
   private carCamHitShake = 0;
 
@@ -1110,6 +1129,9 @@ export class GameEngine {
   }
 
   public setNetworkRttMs(rttMs: number): void {
+    if (Number.isFinite(rttMs) && rttMs > 0) {
+      this.measuredRttMs = rttMs;
+    }
     this.predictor.setMeasuredRtt(rttMs);
   }
 
@@ -1172,6 +1194,7 @@ export class GameEngine {
       this.optimisticConsumedSlots.clear();
       this.optimisticMissiles = [];
       this.optimisticShockwaves = [];
+      this.optimisticBombs = [];
       return;
     }
     const cfg =
@@ -1291,6 +1314,11 @@ export class GameEngine {
     if (!kind) return;
 
     const now = performance.now();
+    const lastSlotAt = slot === 1 ? this.lastOptUseSlot1Time : this.lastOptUseSlot2Time;
+    if (now - lastSlotAt < 120) return;
+    if (slot === 1) this.lastOptUseSlot1Time = now;
+    else this.lastOptUseSlot2Time = now;
+
     this.optimisticConsumedSlots.set(slot, { consumedKind: kind, expiresAt: now + 1100 });
     for (const [boxId, ob] of this.optimisticBoxes.entries()) {
       if (ob.slot === slot) this.optimisticBoxes.delete(boxId);
@@ -1348,44 +1376,76 @@ export class GameEngine {
     }
 
     if (kind === 'bomb' || kind === 'oil_slick' || kind === 'mud_trap') {
+      this.lastOptHazardTime = now;
       soundEngine.playCarBox();
+      const dropBack = kind === 'bomb' ? 3.0 : 3.2;
+      const rawBx = px - fwdX * dropBack;
+      const rawBz = pz - fwdZ * dropBack;
+      const bProj = projectToCircuit(
+        rawBx,
+        rawBz,
+        this.localCarPred.onShortcut,
+        this.localCarPred.sampleHint,
+      );
+      const maxLat = Math.max(1.2, bProj.halfWidth - 1.2);
+      const clampedLat = Math.max(-maxLat, Math.min(maxLat, bProj.signedLateral));
+      const bx = bProj.sample.pos.x + bProj.sample.right.x * clampedLat;
+      const bz = bProj.sample.pos.z + bProj.sample.right.z * clampedLat;
+      const yOff = kind === 'bomb' ? 0.55 : 0.14;
+      const dropPos = { x: bx, y: bProj.groundY + yOff, z: bz };
       const burstCol =
-        kind === 'oil_slick' ? '#38BDF8' : kind === 'mud_trap' ? '#D97706' : '#F97316';
-      this.spawnBurst({ x: px - fwdX * 2.5, y: py + 0.5, z: pz - fwdZ * 2.5 }, burstCol, 6);
+        kind === 'oil_slick' ? '#38BDF8' : kind === 'mud_trap' ? '#A16207' : '#F97316';
+      this.spawnBurst(dropPos, burstCol, 7);
+      this.optimisticBombs.push({
+        id: `opthz_${this.optimisticSeq++}`,
+        kind,
+        ownerId: this.localPlayerId,
+        pos: dropPos,
+        armTimer: kind === 'bomb' ? 0.75 : 0.55,
+        expiresAt: now + 900,
+      });
       return;
     }
 
     if (kind === 'triple_missile') {
       this.lastOptMissileTime = now;
       soundEngine.playCarMissile();
-      for (const spread of [-0.08, 0, 0.08]) {
-        const sYaw = wrapAngleRad(pyaw + spread);
-        const fX = Math.sin(sYaw);
-        const fZ = Math.cos(sYaw);
-        const rawX = px + fX * 3.5;
-        const rawZ = pz + fZ * 3.5;
-        const mProj = projectToCircuit(
-          rawX,
-          rawZ,
-          this.localCarPred.onShortcut,
-          this.localCarPred.sampleHint,
-        );
-        const spawnY = mProj.groundY + 0.72;
-        if (spread === 0) {
-          this.spawnBurst({ x: rawX, y: spawnY, z: rawZ }, '#F97316', 10);
+      const rawX = px + fwdX * 3.5;
+      const rawZ = pz + fwdZ * 3.5;
+      const mProj = projectToCircuit(
+        rawX,
+        rawZ,
+        this.localCarPred.onShortcut,
+        this.localCarPred.sampleHint,
+      );
+      const rightX = Math.cos(pyaw);
+      const rightZ = -Math.sin(pyaw);
+      const baseSpeed = Math.max(92, pspeed + 40);
+      for (const offset of [-1, 0, 1]) {
+        const ox = rawX + rightX * (offset * 1.45);
+        const oz = rawZ + rightZ * (offset * 1.45);
+        const oProj = projectToCircuit(ox, oz, this.localCarPred.onShortcut, mProj.sample.idx);
+        const maxLat = Math.max(1.0, oProj.halfWidth - 0.9);
+        const clampedLat = Math.max(-maxLat, Math.min(maxLat, oProj.signedLateral));
+        const sx = oProj.sample.pos.x + oProj.sample.right.x * clampedLat;
+        const sz = oProj.sample.pos.z + oProj.sample.right.z * clampedLat;
+        const spawnY = oProj.groundY + 0.72;
+        const sYaw = wrapAngleRad(pyaw + offset * 0.045);
+        if (offset === 0) {
+          this.spawnBurst({ x: sx, y: spawnY, z: sz }, '#F97316', 10);
         }
         this.optimisticMissiles.push({
           id: `opttm_${this.optimisticSeq++}`,
           kind: 'straight_rocket',
           ownerId: this.localPlayerId,
           targetId: null,
-          pos: { x: rawX, y: spawnY, z: rawZ },
+          pos: { x: sx, y: spawnY, z: sz },
           yaw: sYaw,
-          speed: Math.max(82, pspeed + 36),
-          life: 3.2,
-          onShortcut: mProj.onShortcut,
-          sampleHint: mProj.sample.idx,
-          expiresAt: now + 650,
+          speed: baseSpeed,
+          life: 2.6,
+          onShortcut: oProj.onShortcut,
+          sampleHint: oProj.sample.idx,
+          expiresAt: now + 900,
         });
       }
       return;
@@ -1407,7 +1467,7 @@ export class GameEngine {
       const spawnX = mProj.sample.pos.x + mProj.sample.right.x * clampedLat;
       const spawnZ = mProj.sample.pos.z + mProj.sample.right.z * clampedLat;
       const isLeader = kind === 'leader_missile';
-      const spawnY = mProj.groundY + (isLeader ? 2.8 : 0.72);
+      const spawnY = mProj.groundY + (isLeader ? 3.4 : 0.72);
       const trackYaw = Math.atan2(mProj.sample.dir.x, mProj.sample.dir.z);
       const yawDiff = wrapAngleRad(trackYaw - pyaw);
       const safeYaw = Math.abs(yawDiff) > 0.75 ? wrapAngleRad(pyaw + yawDiff * 0.65) : pyaw;
@@ -1441,11 +1501,11 @@ export class GameEngine {
         targetId: target ? target.playerId : null,
         pos: { x: spawnX, y: spawnY, z: spawnZ },
         yaw: safeYaw,
-        speed: isLeader ? Math.max(84, pspeed + 34) : Math.max(72, pspeed + 26),
-        life: isLeader ? 10.0 : 8.5,
+        speed: isLeader ? Math.max(82, pspeed + 32) : Math.max(76, pspeed + 26),
+        life: isLeader ? 11.5 : 8.5,
         onShortcut: mProj.onShortcut,
         sampleHint: mProj.sample.idx,
-        expiresAt: now + 650,
+        expiresAt: now + 900,
       });
     }
   }
@@ -2035,7 +2095,7 @@ export class GameEngine {
         {
           weather,
           timeOfDay,
-          budgetMs: 5,
+          budgetMs: 22,
           isCancelled: () => this.disposed || token !== this.prewarmToken,
           onProgress: (pct) => this.callbacks.onLoadProgress?.(pct),
         },
@@ -2071,19 +2131,14 @@ export class GameEngine {
   private async prepareMatchSceneAsync(worldId: WorldId): Promise<void> {
     const token = ++this.prewarmToken;
     this.sceneReady = false;
-    this.callbacks.onLoadProgress?.(18);
-    await this.nextAnimFrame();
-    if (this.disposed || token !== this.prewarmToken) return;
+    this.callbacks.onLoadProgress?.(20);
     await this.buildWorldSceneAsync(worldId, token);
     if (this.disposed || token !== this.prewarmToken) return;
-    this.callbacks.onLoadProgress?.(45);
-    await this.nextAnimFrame();
-    if (this.disposed || token !== this.prewarmToken) return;
+    this.callbacks.onLoadProgress?.(48);
     await this.prewarmMatchScene(worldId, token);
   }
 
   private async prewarmMatchScene(worldId: WorldId, token: number): Promise<void> {
-    const startMs = performance.now();
     this.sceneReady = false;
 
     let initSnap: MatchSnapshot | null = null;
@@ -2119,6 +2174,7 @@ export class GameEngine {
         this.camera.setTarget(this.cameraLookSmooth);
 
         const totalPlayers = Math.max(1, initSnap.players.length);
+        let rigSliceStart = performance.now();
         for (let i = 0; i < initSnap.players.length; i++) {
           if (this.disposed || token !== this.prewarmToken) return;
           const p = initSnap.players[i];
@@ -2162,8 +2218,11 @@ export class GameEngine {
           if (p.skin?.characterId) {
             assetWarmupPromises.push(preloadAnimalGlb(p.skin.characterId));
           }
-          this.callbacks.onLoadProgress?.(45 + Math.round(((i + 1) / totalPlayers) * 32));
-          await this.nextAnimFrame();
+          if (performance.now() - rigSliceStart >= 22) {
+            this.callbacks.onLoadProgress?.(48 + Math.round(((i + 1) / totalPlayers) * 28));
+            await this.nextAnimFrame();
+            rigSliceStart = performance.now();
+          }
         }
 
         if (this.disposed || token !== this.prewarmToken) return;
@@ -2181,8 +2240,6 @@ export class GameEngine {
           );
         }
         this.callbacks.onLoadProgress?.(82);
-        await this.nextAnimFrame();
-        if (this.disposed || token !== this.prewarmToken) return;
       }
       this.callbacks.onHudUpdate?.(initSnap, this.localPlayerId);
       this.lastHudStatus = initSnap.status;
@@ -2191,7 +2248,7 @@ export class GameEngine {
     if (assetWarmupPromises.length > 0) {
       await Promise.race([
         Promise.all(assetWarmupPromises),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 1600)),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 300)),
       ]);
       if (this.disposed || token !== this.prewarmToken) return;
     }
@@ -2211,18 +2268,19 @@ export class GameEngine {
     }
 
     let sliceStart = performance.now();
-    for (let ci = 0; ci < compilePairs.length; ci++) {
+    const batchSize = 16;
+    for (let ci = 0; ci < compilePairs.length; ci += batchSize) {
       if (this.disposed || token !== this.prewarmToken) return;
-      const pair = compilePairs[ci];
-      try {
-        await pair.mat.forceCompilationAsync(pair.mesh, { useInstances: pair.useInstances });
-      } catch {
-        // ignore individual shader pre-compilation fallback
-      }
+      const chunk = compilePairs.slice(ci, ci + batchSize);
+      await Promise.allSettled(
+        chunk.map((pair) =>
+          pair.mat.forceCompilationAsync(pair.mesh, { useInstances: pair.useInstances }),
+        ),
+      );
       if (this.disposed || token !== this.prewarmToken) return;
-      if (performance.now() - sliceStart >= 5) {
+      if (performance.now() - sliceStart >= 20) {
         this.callbacks.onLoadProgress?.(
-          83 + Math.round(((ci + 1) / Math.max(1, compilePairs.length)) * 13),
+          83 + Math.round((Math.min(compilePairs.length, ci + batchSize) / Math.max(1, compilePairs.length)) * 13),
         );
         await this.nextAnimFrame();
         sliceStart = performance.now();
@@ -2230,22 +2288,12 @@ export class GameEngine {
     }
     if (this.disposed || token !== this.prewarmToken) return;
 
-    const finalWarmup: Promise<unknown>[] = [this.scene.whenReadyAsync(true)];
-    if (this.carChaosSim) {
-      const elapsedSoFar = performance.now() - startMs;
-      const minLeft = Math.max(180, 1050 - elapsedSoFar);
-      finalWarmup.push(
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, minLeft);
-        }),
-      );
-    }
     const timeoutPromise = new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 1800);
+      window.setTimeout(resolve, 250);
     });
 
     this.callbacks.onLoadProgress?.(96);
-    await Promise.race([Promise.all(finalWarmup), timeoutPromise]);
+    await Promise.race([this.scene.whenReadyAsync(true), timeoutPromise]);
     if (this.disposed || token !== this.prewarmToken) return;
 
     this.callbacks.onLoadProgress?.(98);
@@ -2256,6 +2304,9 @@ export class GameEngine {
     if (syncSnap && worldId === 'circuit') {
       this.introAnimSec = (syncSnap.carChaos?.introElapsedMs ?? 0) / 1000;
       this.syncSceneToSnapshot(syncSnap, 0, 0.016);
+      this.lastHudStatus = syncSnap.status;
+      this.lastHudIntroActive = (syncSnap.carChaos?.introElapsedMs ?? 0) > 0;
+      this.callbacks.onHudUpdate?.(this.enrichSnapForHud(syncSnap), this.localPlayerId);
     }
     this.lastTime = performance.now();
     this.sceneReady = true;
@@ -2316,12 +2367,21 @@ export class GameEngine {
     this.optimisticConsumedSlots.clear();
     this.optimisticMissiles = [];
     this.optimisticShockwaves = [];
+    this.optimisticBombs = [];
+    this.knownLocalProjIds.clear();
+    this.knownLocalBombIds.clear();
+    this.knownLocalSwIds.clear();
     this.lastOptBoxTime = 0;
     this.lastOptMissileTime = 0;
+    this.lastOptHazardTime = 0;
     this.lastOptShockwaveTime = 0;
     this.lastOptTurboTime = 0;
     this.lastOptRepairTime = 0;
     this.lastOptShieldTime = 0;
+    this.lastOptUseSlot1Time = 0;
+    this.lastOptUseSlot2Time = 0;
+    this.lastHudCountdown = -1;
+    this.lastHudIntroActive = false;
     this.localHitPulseUntil = 0;
     this.carCamHitShake = 0;
     this.localSim = null;
@@ -2435,8 +2495,19 @@ export class GameEngine {
           if (pPos) this.spawnBurst(pPos, '#F97316', 8);
         }
       } else if (ev.type === 'car_bomb_drop') {
-        if (ev.playerId === this.localPlayerId) soundEngine.playCarBox();
-        if (ev.pos) this.spawnBurst(ev.pos, '#F97316', 6);
+        const isLocalOpt = ev.playerId === this.localPlayerId && nowMs - this.lastOptHazardTime < 850;
+        if (!isLocalOpt) {
+          if (ev.playerId === this.localPlayerId) soundEngine.playCarBox();
+          if (ev.pos) {
+            const dropCol =
+              ev.label === 'oil_slick'
+                ? '#38BDF8'
+                : ev.label === 'mud_trap'
+                  ? '#A16207'
+                  : '#F97316';
+            this.spawnBurst(ev.pos, dropCol, 7);
+          }
+        }
       } else if (ev.type === 'car_bomb_explode') {
         soundEngine.playCarExplode();
         const bPos = this.resolveCarEventPos(ev);
@@ -2940,20 +3011,35 @@ export class GameEngine {
         this.syncSceneToSnapshot(snap, this.elapsed, dt);
         this.hudThrottle += dt;
         const statusChanged = this.lastHudStatus !== snap.status;
-        const hudInterval = snap.status === 'intro' ? 0.1 : 0.085;
-        if (statusChanged || this.hudThrottle >= hudInterval) {
+        const cdChanged = this.lastHudCountdown !== snap.countdownSec;
+        const introActiveNow = (snap.carChaos?.introElapsedMs ?? 0) > 0;
+        const introActiveChanged = this.lastHudIntroActive !== introActiveNow;
+        const hudInterval = snap.status === 'intro' ? 0.05 : 0.085;
+        if (statusChanged || cdChanged || introActiveChanged || this.hudThrottle >= hudInterval) {
           this.hudThrottle = 0;
           this.lastHudStatus = snap.status;
+          this.lastHudCountdown = snap.countdownSec;
+          this.lastHudIntroActive = introActiveNow;
           const baseHudSnap = this.enrichSnapForHud(snap);
+          const syncedBaseHudSnap =
+            baseHudSnap.carChaos && baseHudSnap.status === 'intro' && this.introAnimSec > 0
+              ? {
+                  ...baseHudSnap,
+                  carChaos: {
+                    ...baseHudSnap.carChaos,
+                    introElapsedMs: Math.round(this.introAnimSec * 1000),
+                  },
+                }
+              : baseHudSnap;
           const predPose =
-            !this.carChaosSim && baseHudSnap.carChaos && baseHudSnap.status === 'playing'
+            !this.carChaosSim && syncedBaseHudSnap.carChaos && syncedBaseHudSnap.status === 'playing'
               ? this.getInterpolatedLocalCarPose(true)
               : null;
           if (predPose && this.localCarPred) {
             const pred = this.localCarPred;
             const hudSnap: MatchSnapshot = {
-              ...baseHudSnap,
-              players: baseHudSnap.players.map((pl) => {
+              ...syncedBaseHudSnap,
+              players: syncedBaseHudSnap.players.map((pl) => {
                 if (pl.playerId !== this.localPlayerId) return pl;
                 const held = this.getEffectiveHeldItems(pl);
                 return {
@@ -2976,7 +3062,7 @@ export class GameEngine {
             };
             this.callbacks.onHudUpdate?.(hudSnap, this.localPlayerId);
           } else {
-            this.callbacks.onHudUpdate?.(baseHudSnap, this.localPlayerId);
+            this.callbacks.onHudUpdate?.(syncedBaseHudSnap, this.localPlayerId);
           }
         }
       }
@@ -3042,16 +3128,25 @@ export class GameEngine {
         if (this.carChaosSim) {
           this.introAnimSec = serverIntroSec;
         } else if (serverIntroSec <= 0.001) {
-          // Waiting briefly for all room clients to finish prewarm at t=0
+          // Hold at t=0 until server confirms every player in the room is loaded
           this.introAnimSec = 0;
         } else {
-          // Smooth monotonic 60fps local clock progression corrected gently against server intro time
-          this.introAnimSec += dt;
-          const diff = serverIntroSec - this.introAnimSec;
-          if (Math.abs(diff) > 0.6) {
-            this.introAnimSec = serverIntroSec;
-          } else if (diff > 0) {
-            this.introAnimSec += diff * Math.min(1, dt * 3.0);
+          const sinceSnapSec = Math.max(
+            0,
+            Math.min(0.25, (performance.now() - this.lastServerSnapTime) / 1000),
+          );
+          const halfRttSec = Math.min(0.12, (this.measuredRttMs * 0.5) / 1000);
+          const targetIntroSec = serverIntroSec + sinceSnapSec + halfRttSec;
+          if (this.introAnimSec <= 0.001) {
+            this.introAnimSec = targetIntroSec;
+          } else {
+            this.introAnimSec += dt;
+            const diff = targetIntroSec - this.introAnimSec;
+            if (Math.abs(diff) > 0.35) {
+              this.introAnimSec = targetIntroSec;
+            } else {
+              this.introAnimSec += diff * Math.min(1, dt * 6.0);
+            }
           }
         }
       }
@@ -3390,16 +3485,48 @@ export class GameEngine {
           }
         }
 
-        // 2) Missiles ride the same sim-time interpolation as the cars + local optimistic launches
+        // 2) Missiles: sample local-owner missiles onto predictor.renderTime & retire optimistic ones 1:1
+        const currentSrvProjIds = new Set(renderCarChaos.projectiles.map((pr) => pr.id));
+        for (const oldId of this.knownLocalProjIds) {
+          if (!currentSrvProjIds.has(oldId)) this.knownLocalProjIds.delete(oldId);
+        }
+        const localPredTime =
+          netActive && this.predictor.active ? this.predictor.renderTime : null;
+        const sinceSnapSec = Math.max(
+          0,
+          Math.min(0.25, (nowPerf - this.lastServerSnapTime) / 1000),
+        );
+
         let alignedProjs: CarProjectileState[] = renderCarChaos.projectiles.map((pr) => {
-          const q = netActive ? this.netInterp.sampleProjectile(projectileNumericId(pr.id)) : null;
+          const isLocalOwner = pr.ownerId === this.localPlayerId;
+          if (isLocalOwner && !this.knownLocalProjIds.has(pr.id)) {
+            this.knownLocalProjIds.add(pr.id);
+            const matchIdx = this.optimisticMissiles.findIndex((om) => om.kind === pr.kind);
+            if (matchIdx >= 0) {
+              this.optimisticMissiles.splice(matchIdx, 1);
+            }
+          }
+
+          const q = netActive
+            ? isLocalOwner && localPredTime !== null
+              ? this.netInterp.sampleProjectileAt(projectileNumericId(pr.id), localPredTime)
+              : this.netInterp.sampleProjectile(projectileNumericId(pr.id))
+            : null;
           let px = q ? q.x : pr.pos.x;
           let py = q ? q.y : pr.pos.y;
           let pz = q ? q.z : pr.pos.z;
           const pyaw = q ? q.yaw : pr.yaw;
 
+          if (!q && isLocalOwner && !this.carChaosSim && sinceSnapSec > 0.002) {
+            px += Math.sin(pyaw) * pr.speed * sinceSnapSec;
+            pz += Math.cos(pyaw) * pr.speed * sinceSnapSec;
+          }
+
+          const maxLife =
+            pr.kind === 'straight_rocket' ? 2.6 : pr.kind === 'leader_missile' ? 11.5 : 8.5;
+          const isFresh = pr.life > maxLife - 0.35;
           const ownerEntry = this.carRigs.get(pr.ownerId);
-          if (ownerEntry && pr.life > 7.7) {
+          if (ownerEntry && isFresh) {
             const op = ownerEntry.rig.root.position;
             const oYaw = ownerEntry.rig.root.rotation.y;
             const fX = Math.sin(oYaw);
@@ -3409,76 +3536,118 @@ export class GameEngine {
               const push = 2.8 - fwdProj;
               px += fX * push;
               pz += fZ * push;
-              const mProj = projectToCircuit(px, pz, false);
-              py = mProj.groundY + (pr.kind === 'leader_missile' ? 2.8 : 0.72);
+              const mProj = projectToCircuit(px, pz);
+              py = mProj.groundY + (pr.kind === 'leader_missile' ? 3.4 : 0.72);
             }
           }
 
-          return q || (px !== pr.pos.x || pz !== pr.pos.z)
+          return q || px !== pr.pos.x || pz !== pr.pos.z
             ? { ...pr, pos: { x: px, y: py, z: pz }, yaw: pyaw }
             : pr;
         });
 
         if (!this.carChaosSim && this.optimisticMissiles.length > 0) {
-          const hasSrvLocalMissile = alignedProjs.some((pr) => pr.ownerId === this.localPlayerId);
-          if (hasSrvLocalMissile) {
-            this.optimisticMissiles = [];
-          } else {
-            const activeOpt: typeof this.optimisticMissiles = [];
-            for (const om of this.optimisticMissiles) {
-              if (nowPerf > om.expiresAt) continue;
-              om.life -= dt;
-              if (om.life <= 0) continue;
-              const tgtEntry = om.targetId ? this.carRigs.get(om.targetId) : undefined;
-              if (om.kind === 'straight_rocket') {
-                om.pos.x += Math.sin(om.yaw) * om.speed * dt;
-                om.pos.z += Math.cos(om.yaw) * om.speed * dt;
-              } else if (tgtEntry) {
-                const tp = tgtEntry.rig.root.position;
-                const dTgt = Math.hypot(tp.x - om.pos.x, tp.z - om.pos.z);
-                if (dTgt > 1.2) {
-                  const desiredYaw = Math.atan2(tp.x - om.pos.x, tp.z - om.pos.z);
-                  const diff = wrapAngleRad(desiredYaw - om.yaw);
-                  const maxTurn = (om.kind === 'leader_missile' ? 8.4 : 6.4) * dt;
-                  om.yaw = wrapAngleRad(om.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-                  const move = Math.min(om.speed * dt, Math.max(0, dTgt - 1.0));
-                  om.pos.x += Math.sin(om.yaw) * move;
-                  om.pos.z += Math.cos(om.yaw) * move;
-                }
-              } else {
-                om.pos.x += Math.sin(om.yaw) * om.speed * dt;
-                om.pos.z += Math.cos(om.yaw) * om.speed * dt;
+          const activeOpt: typeof this.optimisticMissiles = [];
+          for (const om of this.optimisticMissiles) {
+            if (nowPerf > om.expiresAt) continue;
+            om.life -= dt;
+            if (om.life <= 0) continue;
+            const tgtEntry = om.targetId ? this.carRigs.get(om.targetId) : undefined;
+            if (om.kind === 'straight_rocket') {
+              om.pos.x += Math.sin(om.yaw) * om.speed * dt;
+              om.pos.z += Math.cos(om.yaw) * om.speed * dt;
+            } else if (tgtEntry) {
+              const tp = tgtEntry.rig.root.position;
+              const dTgt = Math.hypot(tp.x - om.pos.x, tp.z - om.pos.z);
+              if (dTgt > 1.2) {
+                const desiredYaw = Math.atan2(tp.x - om.pos.x, tp.z - om.pos.z);
+                const diff = wrapAngleRad(desiredYaw - om.yaw);
+                const maxTurn = (om.kind === 'leader_missile' ? 8.4 : 6.4) * dt;
+                om.yaw = wrapAngleRad(om.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
+                const move = Math.min(om.speed * dt, Math.max(0, dTgt - 1.0));
+                om.pos.x += Math.sin(om.yaw) * move;
+                om.pos.z += Math.cos(om.yaw) * move;
               }
-              const pProj = projectToCircuit(om.pos.x, om.pos.z, om.onShortcut, om.sampleHint);
-              om.onShortcut = pProj.onShortcut;
-              om.sampleHint = pProj.sample.idx;
-              if (om.kind === 'leader_missile') {
-                const dToTgt = tgtEntry
-                  ? Math.hypot(tgtEntry.rig.root.position.x - om.pos.x, tgtEntry.rig.root.position.z - om.pos.z)
-                  : 999;
-                const diveAlpha = Math.max(0, Math.min(1, (dToTgt - 4) / 22));
-                om.pos.y = pProj.groundY + 0.9 + diveAlpha * 2.5;
-              } else {
-                om.pos.y = pProj.groundY + 0.72;
-              }
-              activeOpt.push(om);
-              alignedProjs.push({
-                id: om.id,
-                kind: om.kind,
-                ownerId: om.ownerId,
-                targetId: om.targetId,
-                pos: { ...om.pos },
-                yaw: om.yaw,
-                speed: om.speed,
-                life: om.life,
-              });
+            } else {
+              om.pos.x += Math.sin(om.yaw) * om.speed * dt;
+              om.pos.z += Math.cos(om.yaw) * om.speed * dt;
             }
-            this.optimisticMissiles = activeOpt;
+            const pProj = projectToCircuit(om.pos.x, om.pos.z, om.onShortcut, om.sampleHint);
+            om.onShortcut = pProj.onShortcut;
+            om.sampleHint = pProj.sample.idx;
+            if (om.kind === 'leader_missile') {
+              const dToTgt = tgtEntry
+                ? Math.hypot(
+                    tgtEntry.rig.root.position.x - om.pos.x,
+                    tgtEntry.rig.root.position.z - om.pos.z,
+                  )
+                : 999;
+              const diveAlpha = Math.max(0, Math.min(1, (dToTgt - 4) / 22));
+              om.pos.y = pProj.groundY + 0.9 + diveAlpha * 2.5;
+            } else {
+              om.pos.y = pProj.groundY + 0.72;
+            }
+            activeOpt.push(om);
+            alignedProjs.push({
+              id: om.id,
+              kind: om.kind,
+              ownerId: om.ownerId,
+              targetId: om.targetId,
+              pos: { ...om.pos },
+              yaw: om.yaw,
+              speed: om.speed,
+              life: om.life,
+            });
           }
+          this.optimisticMissiles = activeOpt;
         }
 
-        // 3) Center all electric shockwaves strictly around their caster car's live rendered position
+        // 2b) Placed hazards (oil slick, mud trap, bomb): optimistic drop + 1:1 server ID retirement
+        let alignedBombs: CarBombState[] = renderCarChaos.bombs || [];
+        const currentSrvBombIds = new Set(alignedBombs.map((b) => b.id));
+        for (const oldId of this.knownLocalBombIds) {
+          if (!currentSrvBombIds.has(oldId)) this.knownLocalBombIds.delete(oldId);
+        }
+        for (const b of alignedBombs) {
+          if (b.ownerId === this.localPlayerId && !this.knownLocalBombIds.has(b.id)) {
+            this.knownLocalBombIds.add(b.id);
+            const bKind = b.kind ?? 'bomb';
+            const matchIdx = this.optimisticBombs.findIndex((ob) => ob.kind === bKind);
+            if (matchIdx >= 0) {
+              this.optimisticBombs.splice(matchIdx, 1);
+            }
+          }
+        }
+        if (!this.carChaosSim && this.optimisticBombs.length > 0) {
+          const activeOptBombs: typeof this.optimisticBombs = [];
+          const nextBombs: CarBombState[] = [...alignedBombs];
+          for (const ob of this.optimisticBombs) {
+            if (nowPerf > ob.expiresAt) continue;
+            activeOptBombs.push(ob);
+            nextBombs.push({
+              id: ob.id,
+              kind: ob.kind,
+              ownerId: ob.ownerId,
+              pos: ob.pos,
+              armTimer: ob.armTimer,
+            });
+          }
+          this.optimisticBombs = activeOptBombs;
+          alignedBombs = nextBombs;
+        }
+
+        // 3) Center all electric shockwaves strictly around their caster car's live rendered position + 1:1 retirement
+        const currentSrvSwIds = new Set(renderCarChaos.shockwaves.map((sw) => sw.id));
+        for (const oldId of this.knownLocalSwIds) {
+          if (!currentSrvSwIds.has(oldId)) this.knownLocalSwIds.delete(oldId);
+        }
         let alignedShockwaves: CarShockwaveState[] = renderCarChaos.shockwaves.map((sw) => {
+          if (sw.ownerId === this.localPlayerId && !this.knownLocalSwIds.has(sw.id)) {
+            this.knownLocalSwIds.add(sw.id);
+            if (this.optimisticShockwaves.length > 0) {
+              this.optimisticShockwaves.shift();
+            }
+          }
           const ownerEntry = this.carRigs.get(sw.ownerId);
           const pos = ownerEntry
             ? {
@@ -3494,51 +3663,48 @@ export class GameEngine {
         });
 
         if (!this.carChaosSim && this.optimisticShockwaves.length > 0) {
-          const hasSrvLocalSw = alignedShockwaves.some((sw) => sw.ownerId === this.localPlayerId);
-          if (hasSrvLocalSw) {
-            this.optimisticShockwaves = [];
-          } else {
-            const activeSwOpt: typeof this.optimisticShockwaves = [];
-            for (const osw of this.optimisticShockwaves) {
-              osw.life -= dt;
-              if (osw.life <= 0 || nowPerf > osw.expiresAt) continue;
-              const frac = 1 - osw.life / osw.maxLife;
-              osw.radius = 1.6 + (osw.maxRadius - 1.6) * Math.max(0, Math.min(1, frac));
-              const ownerEntry = this.carRigs.get(osw.ownerId);
-              const op = ownerEntry?.rig.root.position;
-              const pos = op
-                ? { x: op.x, y: op.y + 0.55, z: op.z }
-                : this.localCarPred
-                  ? {
-                      x: this.localCarPred.pos.x + this.predictor.errX,
-                      y: this.localCarPred.pos.y + 0.55,
-                      z: this.localCarPred.pos.z + this.predictor.errZ,
-                    }
-                  : { x: 0, y: 0.55, z: 0 };
-              activeSwOpt.push(osw);
-              alignedShockwaves.push({
-                id: osw.id,
-                ownerId: osw.ownerId,
-                pos,
-                radius: osw.radius,
-                maxRadius: osw.maxRadius,
-                life: osw.life,
-                maxLife: osw.maxLife,
-              });
-            }
-            this.optimisticShockwaves = activeSwOpt;
+          const activeSwOpt: typeof this.optimisticShockwaves = [];
+          for (const osw of this.optimisticShockwaves) {
+            osw.life -= dt;
+            if (osw.life <= 0 || nowPerf > osw.expiresAt) continue;
+            const frac = 1 - osw.life / osw.maxLife;
+            osw.radius = 1.6 + (osw.maxRadius - 1.6) * Math.max(0, Math.min(1, frac));
+            const ownerEntry = this.carRigs.get(osw.ownerId);
+            const op = ownerEntry?.rig.root.position;
+            const pos = op
+              ? { x: op.x, y: op.y + 0.55, z: op.z }
+              : this.localCarPred
+                ? {
+                    x: this.localCarPred.pos.x + this.predictor.errX,
+                    y: this.localCarPred.pos.y + 0.55,
+                    z: this.localCarPred.pos.z + this.predictor.errZ,
+                  }
+                : { x: 0, y: 0.55, z: 0 };
+            activeSwOpt.push(osw);
+            alignedShockwaves.push({
+              id: osw.id,
+              ownerId: osw.ownerId,
+              pos,
+              radius: osw.radius,
+              maxRadius: osw.maxRadius,
+              life: osw.life,
+              maxLife: osw.maxLife,
+            });
           }
+          this.optimisticShockwaves = activeSwOpt;
         }
 
         if (
           alignedBoxes !== renderCarChaos.itemBoxes ||
           alignedProjs !== renderCarChaos.projectiles ||
+          alignedBombs !== renderCarChaos.bombs ||
           alignedShockwaves !== renderCarChaos.shockwaves
         ) {
           renderCarChaos = {
             ...renderCarChaos,
             itemBoxes: alignedBoxes,
             projectiles: alignedProjs,
+            bombs: alignedBombs,
             shockwaves: alignedShockwaves,
           };
         }
