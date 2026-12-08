@@ -62,6 +62,8 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
   const [visualProgress, setVisualProgress] = useState(visible ? 8 : 100);
   const onStageReadyRef = useRef(onStageReady);
   onStageReadyRef.current = onStageReady;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   const effQ = getEffectiveQuality(quality);
   const normalizedCfg = useMemo(
@@ -340,6 +342,7 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
     });
 
     let lastMs = performance.now();
+    let lastRenderMs = 0;
     let elapsed = 0;
 
     const onResize = () => {
@@ -355,7 +358,10 @@ export const RaceLoadingScreen: React.FC<RaceLoadingScreenProps> = ({
     let softTimer = 0;
     const step = () => {
       if (disposed || scene.isDisposed) return;
+      if (notifiedStageReady && !visibleRef.current) return;
       const now = performance.now();
+      if (!isSoft && notifiedStageReady && now - lastRenderMs < 28) return;
+      lastRenderMs = now;
       const dt = Math.min(0.033, Math.max(0.001, (now - lastMs) / 1000));
       lastMs = now;
       elapsed += dt;

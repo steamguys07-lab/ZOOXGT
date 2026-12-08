@@ -37,8 +37,8 @@ import { SkinAvatar } from './components/SkinAvatar.tsx';
 import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
 import {
-  preloadAllAnimalAssets,
   preloadAnimalGlb,
+  preloadColormapAsset,
 } from './game/babylonAnimalCharacter.ts';
 import { prewarmCarEnvironmentFaces } from './game/carEnvironment.ts';
 import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
@@ -513,9 +513,10 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     prewarmCarEnvironmentFaces();
+    const initialChar = profileRef.current?.equippedSkin?.characterId || 'fox';
     void Promise.race([
-      preloadAllAnimalAssets(),
-      new Promise<void>((res) => window.setTimeout(res, 1400)),
+      Promise.all([preloadColormapAsset(), preloadAnimalGlb(initialChar)]),
+      new Promise<void>((res) => window.setTimeout(res, 1100)),
     ]).then(() => {
       if (alive) setBootAssetsReady(true);
     });
@@ -1365,13 +1366,13 @@ export default function App() {
     (screen !== 'home' || homeSceneReady);
 
   useEffect(() => {
-    if (!bootReady || screen !== 'home' || !profile) return;
+    if (!bootReady || (screen !== 'customize' && screen !== 'lobby') || !profile) return;
     const t = window.setTimeout(() => {
       prewarmGarageThumbnails(
         profile.equippedSkin?.characterId,
         profile.equippedCar?.modelId,
       );
-    }, 280);
+    }, 320);
     return () => window.clearTimeout(t);
   }, [bootReady, screen, profile?.id]);
 

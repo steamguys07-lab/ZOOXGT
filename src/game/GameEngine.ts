@@ -387,6 +387,7 @@ export class GameEngine {
   private localFinishCinematicTimer = 0;
   private finishCamPhase: 'none' | 'arrival' | 'spectate' = 'none';
   private sceneReady = false;
+  private firstReadyFrame = false;
   private prewarmToken = 0;
   private loadingStageReadyFlag = false;
   private loadingStageReadyResolvers: Array<() => void> = [];
@@ -2394,18 +2395,31 @@ export class GameEngine {
     if (this.disposed || token !== this.prewarmToken) return;
 
     this.callbacks.onLoadProgress?.(98);
-    // Render one warm frame while all car/driver/powerup shaders are compiled
-    this.scene.render();
-    // Sync against freshest snapshot before lifting curtain so intro starts cleanly
+    // Warm grid car shadows and intro pose behind the loading curtain so race launch has zero shader hitching
     const syncSnap = this.latestServerSnap || initSnap;
     if (syncSnap && worldId === 'circuit') {
+      const leadCar = syncSnap.players[0];
+      if (leadCar) {
+        this.updateCircuitKeyLight(leadCar.pos.x, leadCar.pos.y, leadCar.pos.z);
+        this.camera.position.set(
+          leadCar.pos.x - Math.sin(leadCar.yaw) * 10,
+          leadCar.pos.y + 4.5,
+          leadCar.pos.z - Math.cos(leadCar.yaw) * 10,
+        );
+        this.camera.setTarget(new Vector3(leadCar.pos.x, leadCar.pos.y + 1.0, leadCar.pos.z));
+      }
+      this.scene.render();
       this.introAnimSec = (syncSnap.carChaos?.introElapsedMs ?? 0) / 1000;
       this.syncSceneToSnapshot(syncSnap, 0, 0.016);
+      this.scene.render();
       this.lastHudStatus = syncSnap.status;
       this.lastHudIntroActive = (syncSnap.carChaos?.introElapsedMs ?? 0) > 0;
       this.callbacks.onHudUpdate?.(this.enrichSnapForHud(syncSnap), this.localPlayerId);
+    } else {
+      this.scene.render();
     }
     this.lastTime = performance.now();
+    this.firstReadyFrame = true;
     this.sceneReady = true;
     this.callbacks.onLoadProgress?.(100);
     this.callbacks.onSceneReady?.();
@@ -2836,7 +2850,10 @@ export class GameEngine {
         return;
       }
 
-      const dt = Math.min(Math.max(rawDtMs / 1000, 0.001), 0.05);
+      const dt = this.firstReadyFrame
+        ? 0.016
+        : Math.min(Math.max(rawDtMs / 1000, 0.001), 0.05);
+      this.firstReadyFrame = false;
       this.lastTime = now;
       this.elapsed += dt;
 

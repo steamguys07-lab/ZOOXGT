@@ -32,8 +32,8 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
   if (cached) return cached;
 
   const canvas = document.createElement('canvas');
-  canvas.width = 480;
-  canvas.height = 270;
+  canvas.width = 384;
+  canvas.height = 216;
   canvas.style.position = 'fixed';
   canvas.style.left = '-9999px';
   canvas.style.top = '-9999px';
@@ -94,10 +94,10 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
 
     setCircuitTrack(trackId);
     builder = new BabylonCircuitWorldBuilder();
-    await builder.buildCircuitWorldAsync(scene, 'medium', false, null, {
+    await builder.buildCircuitWorldAsync(scene, 'low', false, null, {
       weather: 'sunny',
       timeOfDay: 'day',
-      budgetMs: 5,
+      budgetMs: 4,
       isCancelled: () => previewCapturePaused,
     });
     if (previewCapturePaused) return null;
@@ -207,16 +207,8 @@ export function useTrackPreview(trackId: CircuitTrackId): string | null {
         if (!cancelled && url) {
           setSrc(url);
         }
-        if (!cancelled && !previewCapturePaused) {
-          const others: CircuitTrackId[] = (['classic', 'ring', 'candy', 'rally'] as CircuitTrackId[]).filter(
-            (id) => id !== trackId && !previewCache.has(id),
-          );
-          others.forEach((other, idx) => {
-            window.setTimeout(() => void captureTrackPreview(other), 120 * (idx + 1));
-          });
-        }
       });
-    }, 60);
+    }, 520);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

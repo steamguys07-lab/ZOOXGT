@@ -153,7 +153,7 @@ async function drainQueue(): Promise<void> {
   if (workerRunning || queuePaused) return;
   workerRunning = true;
   const mobile = isMobileDevice();
-  const stepPauseMs = mobile ? 32 : 8;
+  const stepPauseMs = mobile ? 56 : 28;
   try {
     while (jobQueue.length > 0) {
       if (queuePaused) break;
