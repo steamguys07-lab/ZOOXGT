@@ -25,7 +25,7 @@ let SCALE = 1;
 let OFF_X = 0;
 let OFF_Y = 0;
 
-// La pista attiva puo' cambiare (Gran Premio / Zoox Ring): ricalcola la trasformazione a ogni render.
+// La pista attiva puo' cambiare (Gran Premio / VELTRIX Ring): ricalcola la trasformazione a ogni render.
 function refreshTransform(): void {
   SPAN_X = Math.max(1, CIRCUIT_BOUNDS.maxX - CIRCUIT_BOUNDS.minX);
   SPAN_Z = Math.max(1, CIRCUIT_BOUNDS.maxZ - CIRCUIT_BOUNDS.minZ);

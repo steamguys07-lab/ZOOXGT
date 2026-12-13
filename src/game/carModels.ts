@@ -1005,7 +1005,7 @@ function kart(cb: CB): CarBuildResult {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Extra ZOOX variants (re-using / enhancing Hot Wheels bodies)               */
+/* Extra VELTRIX variants (re-using / enhancing Hot Wheels bodies)            */
 /* -------------------------------------------------------------------------- */
 
 function vortex(cb: CB): CarBuildResult {

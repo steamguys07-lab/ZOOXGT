@@ -39,8 +39,6 @@ export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type DriveControlStyle = 'joystick' | 'arrows';
 
-export type CarCameraMode = 'chase' | 'hood';
-
 export type InfectionRole = 'survivor' | 'infected' | 'unknown';
 
 export interface InfectionSettings {
@@ -154,7 +152,7 @@ export interface HideSeekMatchState {
 }
 
 // ============================================================================
-// ZOOX RACING – ARCADE MULTIPLAYER RACING TYPES
+// VELTRIX RACING – ARCADE MULTIPLAYER RACING TYPES
 // ============================================================================
 
 export type CarModelId =
@@ -313,12 +311,12 @@ export interface CarConfig {
 
 export const DEFAULT_CAR_CONFIG: CarConfig = {
   modelId: 'hyperion_x',
-  bodyColor: '#1E293B',
-  paintFinish: 'spectraflame',
+  bodyColor: '#EF4444',
+  paintFinish: 'gloss',
   wheelId: 'racing',
   rimColor: '#FACC15',
   spoilerId: 'gt_wing',
-  decalId: 'none',
+  decalId: 'stripes',
   trailId: 'nitro_blue',
 };
 
@@ -737,7 +735,7 @@ export const CAR_DECALS: {
   { id: 'drift_kanji', name: 'Drift Turbo', price: 280, rarity: 'epic' },
   { id: 'circuit_pulse', name: 'Impulso Circuito', price: 300, rarity: 'epic' },
   { id: 'cyber_grid', name: 'Rete Cyber', price: 320, rarity: 'epic' },
-  { id: 'zodiac_apex', name: 'Apex ZOOX', price: 350, rarity: 'legendary' },
+  { id: 'zodiac_apex', name: 'Apex VELTRIX', price: 350, rarity: 'legendary' },
   { id: 'phoenix', name: 'Ali Fenice', price: 370, rarity: 'legendary' },
   { id: 'gold_crest', name: 'Corona Oro', price: 390, rarity: 'legendary' },
 ];
@@ -1653,16 +1651,8 @@ export function getStarterCosmeticIds(): string[] {
   if (TEST_UNLOCK_ALL) {
     return getAllCosmeticIds();
   }
-  const defColorId = findColorIdByHex(DEFAULT_CAR_CONFIG.bodyColor);
   return getAllCosmeticEntries()
-    .filter(
-      (e) =>
-        e.price === 0 ||
-        e.id === DEFAULT_CAR_CONFIG.modelId ||
-        e.id === `finish:${DEFAULT_CAR_CONFIG.paintFinish}` ||
-        e.id === `decal:${DEFAULT_CAR_CONFIG.decalId}` ||
-        (defColorId ? e.id === `color:${defColorId}` : false),
-    )
+    .filter((e) => e.price === 0 || e.id === DEFAULT_CAR_CONFIG.modelId)
     .map((e) => e.id);
 }
 

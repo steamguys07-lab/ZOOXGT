@@ -881,12 +881,27 @@ function projectToSpline(
   if (bestDistSq > 260) {
     bestIdx = 0;
     bestDistSq = Infinity;
-    for (let i = 0; i < n; i++) {
+    const stride = n > 256 ? 16 : 1;
+    let coarseIdx = 0;
+    for (let i = 0; i < n; i += stride) {
       const sp = samples[i].pos;
       const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
       if (d2 < bestDistSq) {
         bestDistSq = d2;
-        bestIdx = i;
+        coarseIdx = i;
+      }
+    }
+    bestIdx = coarseIdx;
+    if (stride > 1) {
+      for (let off = -18; off <= 18; off++) {
+        const i = closed ? (coarseIdx + off + n) % n : coarseIdx + off;
+        if (i < 0 || i >= n) continue;
+        const sp = samples[i].pos;
+        const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestIdx = i;
+        }
       }
     }
   }

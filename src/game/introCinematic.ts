@@ -29,7 +29,7 @@ export const MAP_INTRO_META: Record<CircuitTrackId, MapIntroTitleMeta> = {
   },
   ring: {
     eyebrow: 'CIRCUITO ALPINO',
-    title: 'Zoox Ring',
+    title: 'VELTRIX Ring',
     subtitle: 'Lago Alpino · Chicane in Quota · Tornanti',
     accentColor: '#22D3EE',
   },

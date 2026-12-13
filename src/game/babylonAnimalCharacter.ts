@@ -56,7 +56,6 @@ const sceneContainerCache = new WeakMap<Scene, Map<string, Promise<AssetContaine
 const sceneColormapTexCache = new WeakMap<Scene, Texture>();
 const httpWarmPromises = new Map<string, Promise<void>>();
 let colormapBlobUrl: string | null = null;
-let colormapDataUrl: string | null = null;
 let colormapWarmPromise: Promise<string | null> | null = null;
 let allAssetsWarmPromise: Promise<void> | null = null;
 
@@ -70,20 +69,6 @@ export const ALL_GLB_ANIMAL_IDS = [
   'lion',
   'tiger',
 ] as const;
-
-function arrayBufferToBase64Png(buf: ArrayBuffer): string | null {
-  try {
-    const bytes = new Uint8Array(buf);
-    let bin = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
-    return `data:image/png;base64,${btoa(bin)}`;
-  } catch {
-    return null;
-  }
-}
 
 function warmFetchAsset(url: string): Promise<void> {
   const existing = httpWarmPromises.get(url);
@@ -102,29 +87,23 @@ function warmFetchAsset(url: string): Promise<void> {
 }
 
 export function preloadColormapAsset(): Promise<string | null> {
-  if (colormapDataUrl) return Promise.resolve(colormapDataUrl);
   if (colormapBlobUrl) return Promise.resolve(colormapBlobUrl);
   if (colormapWarmPromise) return colormapWarmPromise;
   colormapWarmPromise = fetch('/models/Textures/colormap.png', { cache: 'force-cache' })
     .then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      const dataUrl = arrayBufferToBase64Png(buf);
-      if (dataUrl) {
-        colormapDataUrl = dataUrl;
+      const blob = await res.blob();
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        colormapBlobUrl = URL.createObjectURL(blob);
       }
-      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        colormapBlobUrl = URL.createObjectURL(new Blob([buf], { type: 'image/png' }));
-      }
-      const decodeSrc = colormapDataUrl || colormapBlobUrl;
-      if (typeof Image !== 'undefined' && decodeSrc) {
+      if (typeof Image !== 'undefined' && colormapBlobUrl) {
         const img = new Image();
-        img.src = decodeSrc;
+        img.src = colormapBlobUrl;
         if (typeof img.decode === 'function') {
           await img.decode().catch(() => undefined);
         }
       }
-      return colormapDataUrl || colormapBlobUrl;
+      return colormapBlobUrl;
     })
     .catch(() => {
       colormapWarmPromise = null;
@@ -133,40 +112,11 @@ export function preloadColormapAsset(): Promise<string | null> {
   return colormapWarmPromise;
 }
 
-function getSharedColormapTexture(scene: Scene, forceFresh = false): Texture {
+function getSharedColormapTexture(scene: Scene): Texture {
   const existing = sceneColormapTexCache.get(scene);
-  if (!forceFresh && existing && !existing.loadingError && scene.textures.includes(existing)) {
-    return existing;
-  }
-  if (existing && existing.loadingError) {
-    sceneColormapTexCache.delete(scene);
-    try {
-      existing.dispose();
-    } catch {
-      // ignore dispose error
-    }
-  }
-  const url = colormapDataUrl || colormapBlobUrl || '/models/Textures/colormap.png';
-  const tex = new Texture(
-    url,
-    scene,
-    false,
-    false,
-    Texture.TRILINEAR_SAMPLINGMODE,
-    null,
-    () => {
-      if (!scene.isDisposed && url !== '/models/Textures/colormap.png') {
-        tex.updateURL('/models/Textures/colormap.png', null, undefined, '.png');
-      }
-    },
-    null,
-    false,
-    undefined,
-    'image/png',
-    undefined,
-    undefined,
-    '.png',
-  );
+  if (existing && scene.textures.includes(existing)) return existing;
+  const url = colormapBlobUrl || '/models/Textures/colormap.png';
+  const tex = new Texture(url, scene, false, false, Texture.TRILINEAR_SAMPLINGMODE);
   tex.name = 'shared_animal_colormap';
   tex.wrapU = Texture.CLAMP_ADDRESSMODE;
   tex.wrapV = Texture.CLAMP_ADDRESSMODE;
@@ -174,49 +124,40 @@ function getSharedColormapTexture(scene: Scene, forceFresh = false): Texture {
   return tex;
 }
 
-function waitTextureReady(tex: BaseTexture | null | undefined, timeoutMs = 2500): Promise<boolean> {
-  if (!tex) return Promise.resolve(false);
-  if (tex.isReady()) return Promise.resolve(true);
-  if (tex.loadingError) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
+function waitTextureReady(tex: BaseTexture | null | undefined, timeoutMs = 2500): Promise<void> {
+  if (!tex || tex.isReady()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
     let settled = false;
-    const finish = (ok: boolean) => {
+    const finish = () => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      window.clearInterval(poller);
-      resolve(ok);
+      resolve();
     };
-    const timer = window.setTimeout(() => finish(tex.isReady() && !tex.loadingError), timeoutMs);
-    const poller = window.setInterval(() => {
-      if (tex.isReady()) finish(true);
-      else if (tex.loadingError) finish(false);
-    }, 24);
+    const timer = window.setTimeout(finish, timeoutMs);
     if (tex instanceof Texture) {
-      tex.onLoadObservable.addOnce(() => {
-        if (tex.isReady()) finish(true);
-      });
-      if (tex.isReady()) finish(true);
+      tex.onLoadObservable.addOnce(finish);
+      if (tex.isReady()) finish();
+    } else {
+      const poll = () => {
+        if (settled) return;
+        if (tex.isReady()) finish();
+        else window.setTimeout(poll, 16);
+      };
+      window.setTimeout(poll, 16);
     }
   });
 }
 
 export function areAnimalRigTexturesReady(rig: BabylonAnimalRig | null): boolean {
   if (!rig || rig.disposed || !rig.modelLoaded) return false;
-  if (rig.procLimbs) return true;
   for (const m of rig.meshes) {
     const mat = m.material;
     if (!mat) continue;
-    if (mat instanceof PBRMaterial) {
-      if (!mat.albedoTexture || !mat.albedoTexture.isReady() || mat.albedoTexture.loadingError) {
-        return false;
-      }
+    if (mat instanceof PBRMaterial && mat.albedoTexture && !mat.albedoTexture.isReady()) {
+      return false;
     }
-    if (
-      mat instanceof StandardMaterial &&
-      mat.diffuseTexture &&
-      (!mat.diffuseTexture.isReady() || mat.diffuseTexture.loadingError)
-    ) {
+    if (mat instanceof StandardMaterial && mat.diffuseTexture && !mat.diffuseTexture.isReady()) {
       return false;
     }
   }
@@ -244,34 +185,6 @@ export function preloadAllAnimalAssets(): Promise<void> {
   return allAssetsWarmPromise;
 }
 
-async function ensureMaterialColormapReady(scene: Scene, mat: PBRMaterial): Promise<boolean> {
-  mat.albedoColor = Color3.White();
-  const origTex = mat.albedoTexture;
-  if (origTex && origTex.isReady() && !origTex.loadingError) {
-    return true;
-  }
-  if (origTex && !origTex.loadingError) {
-    const origOk = await waitTextureReady(origTex, 1600);
-    if (origOk || scene.isDisposed) return origOk;
-  }
-  if (scene.isDisposed) return false;
-  const sharedTex = getSharedColormapTexture(scene, false);
-  mat.albedoTexture = sharedTex;
-  const sharedOk = await waitTextureReady(sharedTex, 2200);
-  if (sharedOk || scene.isDisposed) return sharedOk;
-  const freshTex = getSharedColormapTexture(scene, true);
-  mat.albedoTexture = freshTex;
-  const freshOk = await waitTextureReady(freshTex, 2200);
-  if (freshOk || scene.isDisposed) return freshOk;
-  // Final direct URL fallback if cached buffer/data URL failed
-  const directTex = new Texture('/models/Textures/colormap.png', scene, false, false, Texture.TRILINEAR_SAMPLINGMODE);
-  directTex.name = 'direct_animal_colormap';
-  directTex.wrapU = Texture.CLAMP_ADDRESSMODE;
-  directTex.wrapV = Texture.CLAMP_ADDRESSMODE;
-  mat.albedoTexture = directTex;
-  return waitTextureReady(directTex, 2200);
-}
-
 function loadAnimalContainer(scene: Scene, modelId: string): Promise<AssetContainer> {
   let map = sceneContainerCache.get(scene);
   if (!map) {
@@ -286,39 +199,38 @@ function loadAnimalContainer(scene: Scene, modelId: string): Promise<AssetContai
   const promise = (async () => {
     await Promise.race([
       preloadAnimalGlb(def.id),
-      new Promise<void>((res) => window.setTimeout(res, 2200)),
+      new Promise<void>((res) => window.setTimeout(res, 1200)),
     ]);
-    if (scene.isDisposed) throw new Error('Scene disposed');
-    let container: AssetContainer;
-    try {
-      container = await SceneLoader.LoadAssetContainerAsync('/models/', fileName, scene);
-    } catch (firstErr) {
-      if (scene.isDisposed) throw firstErr;
-      httpWarmPromises.delete(`/models/${fileName}`);
-      await new Promise<void>((res) => window.setTimeout(res, 120));
-      if (scene.isDisposed) throw firstErr;
-      container = await SceneLoader.LoadAssetContainerAsync('/models/', fileName, scene);
-    }
-
-    const matChecks: Promise<boolean>[] = [];
+    const container = await SceneLoader.LoadAssetContainerAsync('/models/', fileName, scene);
+    const texWaits: Promise<void>[] = [];
     for (const mat of container.materials) {
       if (mat instanceof PBRMaterial) {
-        matChecks.push(ensureMaterialColormapReady(scene, mat));
+        if (!mat.albedoTexture || !mat.albedoTexture.isReady()) {
+          const origTex = mat.albedoTexture;
+          if (origTex) {
+            texWaits.push(
+              waitTextureReady(origTex, 1500).then(() => {
+                if (!origTex.isReady() && !scene.isDisposed) {
+                  mat.albedoTexture = getSharedColormapTexture(scene);
+                  return waitTextureReady(mat.albedoTexture, 1500);
+                }
+              }),
+            );
+          } else if (colormapBlobUrl) {
+            const sharedTex = getSharedColormapTexture(scene);
+            mat.albedoTexture = sharedTex;
+            texWaits.push(waitTextureReady(sharedTex, 1500));
+          }
+        }
       }
     }
-    const texWaits: Promise<boolean>[] = [];
     for (const tex of container.textures) {
-      if (!tex.isReady() && !tex.loadingError) {
+      if (!tex.isReady()) {
         texWaits.push(waitTextureReady(tex, 1800));
       }
     }
-    const [matResults] = await Promise.all([
-      Promise.all(matChecks),
-      Promise.all(texWaits),
-    ]);
-    if (matResults.some((ok) => !ok)) {
-      container.dispose();
-      throw new Error(`Colormap texture not ready for ${def.id}`);
+    if (texWaits.length > 0) {
+      await Promise.all(texWaits);
     }
     return container;
   })().catch((err) => {
@@ -460,14 +372,6 @@ function buildProceduralAnimalRig(
     extra: string;
   };
   const palettes: Record<string, Palette> = {
-    fox: { primary: '#F97316', secondary: '#FFFBEB', snout: '#FFFBEB', nose: '#1E293B', extra: '#1E293B' },
-    bunny: { primary: '#F8FAFC', secondary: '#FFE4E6', snout: '#FFF1F2', nose: '#EC4899', extra: '#F9A8D4' },
-    panda: { primary: '#F8FAFC', secondary: '#1E293B', snout: '#F1F5F9', nose: '#0F172A', extra: '#1E293B' },
-    cat: { primary: '#FB923C', secondary: '#FEF3C7', snout: '#FEF3C7', nose: '#EC4899', extra: '#F9A8D4' },
-    penguin: { primary: '#1E293B', secondary: '#F8FAFC', snout: '#F59E0B', nose: '#EA580C', extra: '#38BDF8' },
-    koala: { primary: '#94A3B8', secondary: '#F8FAFC', snout: '#E2E8F0', nose: '#1E293B', extra: '#CBD5E1' },
-    lion: { primary: '#F59E0B', secondary: '#FEF3C7', snout: '#FEF3C7', nose: '#451A03', extra: '#B45309' },
-    tiger: { primary: '#F97316', secondary: '#FEF3C7', snout: '#FEF3C7', nose: '#EA580C', extra: '#1E293B' },
     cow: { primary: '#F8FAFC', secondary: '#1E293B', snout: '#F9A8D4', nose: '#BE185D', extra: '#FDE68A' },
     dolphin: { primary: '#38BDF8', secondary: '#E0F2FE', snout: '#7DD3FC', nose: '#0369A1', extra: '#0284C7' },
     horse: { primary: '#B45309', secondary: '#FEF3C7', snout: '#FDBA74', nose: '#451A03', extra: '#D97706' },
@@ -482,7 +386,7 @@ function buildProceduralAnimalRig(
     secondary: '#FFFBEB',
     snout: '#FFFBEB',
     nose: '#0F172A',
-    extra: '#1E293B',
+    extra: '#0F172A',
   };
 
   const primaryMat = makeMat(scene, `${uid}_p_pri`, pal.primary, mats, 0.65, 0.02);
@@ -550,14 +454,7 @@ function buildProceduralAnimalRig(
         createKenneyPillowBlock(scene, `${uid}_p_${key}_m`, 0.34, 0.31, 0.34, 2.4, 0.22, 16),
       );
       leg.position.set(0, -0.145, 0);
-      leg.material =
-        characterId === 'panda'
-          ? secondaryMat
-          : characterId === 'penguin'
-            ? snoutMat
-            : characterId === 'fox'
-              ? extraMat
-              : primaryMat;
+      leg.material = primaryMat;
       leg.parent = lp;
 
       // Flush dark hoof cap on bottom of cow / horse legs matching Kenney colormap styling
@@ -616,42 +513,26 @@ function buildProceduralAnimalRig(
       fluke.material = primaryMat;
       fluke.parent = tailPivot;
     }
-  } else if (characterId !== 'frog' && characterId !== 'penguin') {
-    const tailLen =
-      characterId === 'fox'
-        ? 0.72
-        : characterId === 'wolf'
-          ? 0.56
-          : characterId === 'mouse' || characterId === 'cat'
-            ? 0.58
-            : 0.44;
-    const tailW =
-      characterId === 'fox'
-        ? 0.34
-        : characterId === 'wolf'
-          ? 0.26
-          : characterId === 'mouse'
-            ? 0.11
-            : characterId === 'bunny'
-              ? 0.24
-              : 0.16;
+  } else if (characterId !== 'frog') {
+    const tailLen = characterId === 'wolf' ? 0.56 : characterId === 'mouse' ? 0.58 : 0.44;
+    const tailW = characterId === 'wolf' ? 0.26 : characterId === 'mouse' ? 0.11 : 0.16;
     const tail = reg(
       createKenneyTaper(scene, `${uid}_p_tail`, tailW, tailW, tailW * 0.62, tailW * 0.62, tailLen, 2.4),
     );
     tail.position.set(0, 0.10, -tailLen * 0.42);
-    tail.rotation.x = characterId === 'mouse' ? -0.18 : characterId === 'cat' ? 0.85 : 0.44;
+    tail.rotation.x = characterId === 'mouse' ? -0.18 : 0.44;
     tail.material =
       characterId === 'mouse' ? snoutMat : characterId === 'horse' ? secondaryMat : primaryMat;
     tail.parent = tailPivot;
 
-    if (characterId === 'cow' || characterId === 'wolf' || characterId === 'fox' || characterId === 'lion') {
+    if (characterId === 'cow' || characterId === 'wolf') {
       const tip = reg(
-        createKenneyButton(scene, `${uid}_p_ttip`, tailW * 1.15, tailW * 1.15, 0.22, 2.2),
+        createKenneyButton(scene, `${uid}_p_ttip`, tailW * 1.25, tailW * 1.25, 0.18, 2.2),
         false,
         false,
       );
-      tip.position.set(0, 0.22, -tailLen * 0.78);
-      tip.material = characterId === 'lion' ? extraMat : secondaryMat;
+      tip.position.set(0, 0.20, -tailLen * 0.78);
+      tip.material = secondaryMat;
       tip.parent = tailPivot;
     }
   }
@@ -884,217 +765,6 @@ function buildProceduralAnimalRig(
     dorsal.rotation.x = -Math.PI * 0.42;
     dorsal.material = primaryMat;
     dorsal.parent = bodyPivot;
-  } else if (characterId === 'fox') {
-    addKenneyButtonEyes(0.12, 0.638, 0.34, 0.125);
-    const cheekMask = reg(createKenneyButton(scene, `${uid}_fox_chk`, 1.06, 0.38, 0.05, 2.4), false, false);
-    cheekMask.position.set(0, -0.14, 0.620);
-    cheekMask.material = secondaryMat;
-    cheekMask.parent = bodyPivot;
-
-    const muz = reg(createKenneyTaper(scene, `${uid}_fox_muz`, 0.50, 0.30, 0.26, 0.20, 0.34, 3.0));
-    muz.position.set(0, -0.12, 0.70);
-    muz.material = secondaryMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_fox_nose`, 0.15, 0.11, 0.07, 2.0), false, false);
-    nose.position.set(0, -0.06, 0.875);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyTaper(scene, `${uid}_fox_ear_${side}`, 0.26, 0.22, 0.10, 0.10, 0.38, 2.4));
-      ear.position.set(side * 0.38, 0.64, 0.14);
-      ear.rotation.x = -Math.PI * 0.48;
-      ear.rotation.z = -side * 0.12;
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-
-      const earTip = reg(createKenneyButton(scene, `${uid}_fox_etip_${side}`, 0.13, 0.13, 0.09, 2.0), false, false);
-      earTip.position.set(side * 0.41, 0.79, 0.14);
-      earTip.material = extraMat;
-      earTip.parent = bodyPivot;
-    }
-  } else if (characterId === 'bunny') {
-    addKenneyButtonEyes(0.11, 0.638, 0.33, 0.12);
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_bun_muz`, 0.46, 0.24, 0.20, 3.2, 0.26, 16));
-    muz.position.set(0, -0.13, 0.642);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_bun_nose`, 0.14, 0.10, 0.06, 2.0), false, false);
-    nose.position.set(0, -0.06, 0.742);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyTaper(scene, `${uid}_bun_ear_${side}`, 0.24, 0.22, 0.16, 0.16, 0.72, 2.6));
-      ear.position.set(side * 0.30, 0.76, 0.06);
-      ear.rotation.x = -Math.PI * 0.46;
-      ear.rotation.z = -side * 0.08;
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-
-      const earIn = reg(createKenneyButton(scene, `${uid}_bun_ein_${side}`, 0.12, 0.44, 0.05, 2.2), false, false);
-      earIn.position.set(side * 0.30, 0.80, 0.165);
-      earIn.material = extraMat;
-      earIn.parent = bodyPivot;
-    }
-  } else if (characterId === 'panda') {
-    for (const side of [-1, 1]) {
-      const patch = reg(createKenneyButton(scene, `${uid}_pan_ep_${side}`, 0.28, 0.30, 0.05, 2.2), false, false);
-      patch.position.set(side * 0.32, 0.11, 0.622);
-      patch.rotation.z = side * 0.22;
-      patch.material = secondaryMat;
-      patch.parent = bodyPivot;
-
-      const eyeW = reg(createKenneyButton(scene, `${uid}_pan_ew_${side}`, 0.13, 0.13, 0.05, 2.0), false, false);
-      eyeW.position.set(side * 0.32, 0.12, 0.644);
-      eyeW.material = eyeWhiteMat;
-      eyeW.parent = bodyPivot;
-
-      const pupil = reg(createKenneyButton(scene, `${uid}_pan_pu_${side}`, 0.07, 0.08, 0.04, 2.0), false, false);
-      pupil.position.set(side * 0.32, 0.12, 0.660);
-      pupil.material = eyeDarkMat;
-      pupil.parent = bodyPivot;
-
-      const ear = reg(createKenneyButton(scene, `${uid}_pan_ear_${side}`, 0.36, 0.36, 0.14, 2.0));
-      ear.position.set(side * 0.46, 0.58, 0.10);
-      ear.material = secondaryMat;
-      ear.parent = bodyPivot;
-    }
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_pan_muz`, 0.44, 0.24, 0.20, 3.2, 0.24, 16));
-    muz.position.set(0, -0.12, 0.642);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_pan_nose`, 0.16, 0.11, 0.06, 2.0), false, false);
-    nose.position.set(0, -0.05, 0.742);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-  } else if (characterId === 'cat') {
-    addKenneyButtonEyes(0.11, 0.638, 0.33, 0.12);
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_cat_muz`, 0.44, 0.22, 0.18, 3.2, 0.24, 16));
-    muz.position.set(0, -0.12, 0.642);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_cat_nose`, 0.13, 0.09, 0.06, 2.0), false, false);
-    nose.position.set(0, -0.06, 0.732);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyTaper(scene, `${uid}_cat_ear_${side}`, 0.24, 0.20, 0.08, 0.08, 0.32, 2.4));
-      ear.position.set(side * 0.38, 0.62, 0.14);
-      ear.rotation.x = -Math.PI * 0.48;
-      ear.rotation.z = -side * 0.10;
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-    }
-  } else if (characterId === 'penguin') {
-    const faceMask = reg(createKenneyButton(scene, `${uid}_pen_msk`, 0.92, 0.74, 0.05, 2.4), false, false);
-    faceMask.position.set(0, 0.04, 0.618);
-    faceMask.material = secondaryMat;
-    faceMask.parent = bodyPivot;
-    addKenneyButtonEyes(0.16, 0.646, 0.28, 0.12);
-
-    const beak = reg(createKenneyTaper(scene, `${uid}_pen_beak`, 0.34, 0.20, 0.14, 0.10, 0.28, 2.6));
-    beak.position.set(0, -0.04, 0.695);
-    beak.material = snoutMat;
-    beak.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const wing = reg(createKenneyTaper(scene, `${uid}_pen_wing_${side}`, 0.16, 0.42, 0.10, 0.24, 0.44, 2.4));
-      wing.position.set(side * 0.70, -0.10, 0.04);
-      wing.rotation.y = side * Math.PI * 0.5;
-      wing.rotation.x = 0.32;
-      wing.material = primaryMat;
-      wing.parent = bodyPivot;
-    }
-  } else if (characterId === 'koala') {
-    addKenneyButtonEyes(0.11, 0.638, 0.33, 0.115);
-    const nose = reg(createKenneyButton(scene, `${uid}_koa_nose`, 0.22, 0.30, 0.12, 2.2), false, false);
-    nose.position.set(0, -0.05, 0.665);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyButton(scene, `${uid}_koa_ear_${side}`, 0.54, 0.54, 0.16, 2.0));
-      ear.position.set(side * 0.64, 0.32, 0.06);
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-
-      const earIn = reg(createKenneyButton(scene, `${uid}_koa_ein_${side}`, 0.34, 0.34, 0.05, 2.0), false, false);
-      earIn.position.set(side * 0.64, 0.32, 0.135);
-      earIn.material = secondaryMat;
-      earIn.parent = bodyPivot;
-    }
-  } else if (characterId === 'lion') {
-    const mane = reg(createKenneyButton(scene, `${uid}_lio_mane`, 1.48, 1.44, 0.34, 2.8));
-    mane.position.set(0, 0.06, 0.30);
-    mane.material = extraMat;
-    mane.parent = bodyPivot;
-
-    addKenneyButtonEyes(0.12, 0.638, 0.33, 0.12);
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_lio_muz`, 0.50, 0.28, 0.22, 3.2, 0.24, 16));
-    muz.position.set(0, -0.12, 0.652);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_lio_nose`, 0.17, 0.12, 0.07, 2.0), false, false);
-    nose.position.set(0, -0.05, 0.762);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyButton(scene, `${uid}_lio_ear_${side}`, 0.26, 0.26, 0.12, 2.0));
-      ear.position.set(side * 0.46, 0.58, 0.16);
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-    }
-  } else if (characterId === 'tiger') {
-    addKenneyButtonEyes(0.12, 0.638, 0.33, 0.12);
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_tig_muz`, 0.52, 0.28, 0.22, 3.2, 0.24, 16));
-    muz.position.set(0, -0.12, 0.652);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_tig_nose`, 0.17, 0.12, 0.07, 2.0), false, false);
-    nose.position.set(0, -0.05, 0.762);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (let s = -1; s <= 1; s++) {
-      const stripe = reg(createKenneyButton(scene, `${uid}_tig_st_${s}`, 0.09, 0.22, 0.05, 2.0), false, false);
-      stripe.position.set(s * 0.16, 0.38, 0.622);
-      stripe.material = extraMat;
-      stripe.parent = bodyPivot;
-    }
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyButton(scene, `${uid}_tig_ear_${side}`, 0.26, 0.26, 0.12, 2.0));
-      ear.position.set(side * 0.42, 0.58, 0.14);
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-    }
-  } else {
-    // Guaranteed expressive face & ears for any fallback character ID
-    addKenneyButtonEyes(0.11, 0.638, 0.33, 0.125);
-    const muz = reg(createKenneyPillowBlock(scene, `${uid}_gen_muz`, 0.48, 0.26, 0.20, 3.2, 0.24, 16));
-    muz.position.set(0, -0.12, 0.642);
-    muz.material = snoutMat;
-    muz.parent = bodyPivot;
-
-    const nose = reg(createKenneyButton(scene, `${uid}_gen_nose`, 0.15, 0.11, 0.06, 2.0), false, false);
-    nose.position.set(0, -0.05, 0.742);
-    nose.material = noseMat;
-    nose.parent = bodyPivot;
-
-    for (const side of [-1, 1]) {
-      const ear = reg(createKenneyButton(scene, `${uid}_gen_ear_${side}`, 0.28, 0.28, 0.13, 2.0));
-      ear.position.set(side * 0.42, 0.58, 0.12);
-      ear.material = primaryMat;
-      ear.parent = bodyPivot;
-    }
   }
 
   // Exact same normalization pass as GLBs so height = 1.48m, feet at y = 0, center at x = 0, z = 0
@@ -1316,27 +986,24 @@ export function buildBabylonAnimalRig(
 
       for (const rNode of instantiated.rootNodes) {
         rNode.parent = glbWrapper;
-        const candidates: AbstractMesh[] = [];
-        if (rNode instanceof AbstractMesh) candidates.push(rNode);
-        for (const cm of rNode.getChildMeshes(false)) {
-          if (cm instanceof AbstractMesh) candidates.push(cm);
-        }
-        for (const cm of candidates) {
-          meshes.push(cm);
-          glbMeshes.push(cm);
-          if (cm instanceof Mesh) {
-            applyCartoonOutline(cm, 0.022);
-          }
-          if (shadowGen) {
-            shadowGen.addShadowCaster(cm, false);
-          }
-          if (cm.material && cm.material instanceof PBRMaterial) {
-            cm.material.albedoColor = Color3.White();
-            cm.material.metallic = 0.02;
-            cm.material.roughness = 0.65;
-            cm.material.emissiveColor = new Color3(0.11, 0.11, 0.11);
-            if (!cm.material.albedoTexture || !cm.material.albedoTexture.isReady() || cm.material.albedoTexture.loadingError) {
-              matTexWaits.push(ensureMaterialColormapReady(scene, cm.material).then(() => undefined));
+        const childMeshes = rNode.getChildMeshes(false);
+        for (const cm of childMeshes) {
+          if (cm instanceof AbstractMesh) {
+            meshes.push(cm);
+            glbMeshes.push(cm);
+            if (cm instanceof Mesh) {
+              applyCartoonOutline(cm, 0.022);
+            }
+            if (shadowGen) {
+              shadowGen.addShadowCaster(cm, false);
+            }
+            if (cm.material && cm.material instanceof PBRMaterial) {
+              cm.material.metallic = 0.02;
+              cm.material.roughness = 0.65;
+              cm.material.emissiveColor = new Color3(0.11, 0.11, 0.11);
+              if (cm.material.albedoTexture && !cm.material.albedoTexture.isReady()) {
+                matTexWaits.push(waitTextureReady(cm.material.albedoTexture, 1800));
+              }
             }
           }
         }
@@ -1347,38 +1014,14 @@ export function buildBabylonAnimalRig(
         if (rig.disposed || scene.isDisposed) return;
       }
 
-      // Guarantee every GLB PBRMaterial has a ready colormap texture so characters never render faceless
-      let texturesHealthy = glbMeshes.length > 0;
+      // Ensure colormap texture is strictly ready so meshes never flash faceless
       for (const cm of glbMeshes) {
-        if (cm.material instanceof PBRMaterial) {
-          if (!cm.material.albedoTexture || !cm.material.albedoTexture.isReady() || cm.material.albedoTexture.loadingError) {
-            const ok = await ensureMaterialColormapReady(scene, cm.material);
-            if (!ok || !cm.material.albedoTexture || !cm.material.albedoTexture.isReady()) {
-              texturesHealthy = false;
-            }
-          }
+        if (cm.material instanceof PBRMaterial && cm.material.albedoTexture && !cm.material.albedoTexture.isReady()) {
+          cm.material.albedoTexture = getSharedColormapTexture(scene);
+          await waitTextureReady(cm.material.albedoTexture, 1200);
         }
       }
       if (rig.disposed || scene.isDisposed) return;
-
-      if (!texturesHealthy) {
-        for (const cm of glbMeshes) {
-          const idx = meshes.indexOf(cm);
-          if (idx >= 0) meshes.splice(idx, 1);
-          if (!cm.isDisposed()) cm.dispose();
-        }
-        for (const ag of instantiated.animationGroups) {
-          ag.stop();
-          ag.dispose();
-        }
-        for (const sk of instantiated.skeletons) {
-          const sIdx = skeletons.indexOf(sk);
-          if (sIdx >= 0) skeletons.splice(sIdx, 1);
-          sk.dispose();
-        }
-        glbWrapper.dispose(false, false);
-        throw new Error(`Colormap texture failed for ${def.id}`);
-      }
 
       const computeTreeWorldMatrices = (node: TransformNode | AbstractMesh) => {
         node.computeWorldMatrix(true);
@@ -1393,6 +1036,14 @@ export function buildBabylonAnimalRig(
       // scaling (e.g. driverRig.root or modelHolder pose scaling) never skews bounds.
       computeTreeWorldMatrices(glbWrapper);
 
+      const legMeshes = new Set<AbstractMesh>();
+      const tailMeshes = new Set<AbstractMesh>();
+      for (const cm of glbMeshes) {
+        const nm = cm.name.toLowerCase();
+        if (nm.includes('leg')) legMeshes.add(cm);
+        if (nm.includes('tail')) tailMeshes.add(cm);
+      }
+
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
@@ -1400,12 +1051,18 @@ export function buildBabylonAnimalRig(
       let minZ = Infinity;
       let maxZ = -Infinity;
 
+      let coreMinX = Infinity;
+      let coreMaxX = -Infinity;
+      let coreMinZ = Infinity;
+      let coreMaxZ = -Infinity;
+
       const upperPts: Vector3[] = [];
       for (const cm of glbMeshes) {
         if (cm.getTotalVertices() <= 0) continue;
         cm.computeWorldMatrix(true);
         const bi = cm.getBoundingInfo();
         if (!bi) continue;
+        const isTail = tailMeshes.has(cm);
         for (const v of bi.boundingBox.vectorsWorld) {
           if (v.x < minX) minX = v.x;
           if (v.x > maxX) maxX = v.x;
@@ -1413,14 +1070,24 @@ export function buildBabylonAnimalRig(
           if (v.y > maxY) maxY = v.y;
           if (v.z < minZ) minZ = v.z;
           if (v.z > maxZ) maxZ = v.z;
-          upperPts.push(v.clone());
+          if (!isTail) {
+            upperPts.push(v.clone());
+            if (legMeshes.has(cm)) {
+              if (v.x < coreMinX) coreMinX = v.x;
+              if (v.x > coreMaxX) coreMaxX = v.x;
+              if (v.z < coreMinZ) coreMinZ = v.z;
+              if (v.z > coreMaxZ) coreMaxZ = v.z;
+            }
+          }
         }
       }
 
       const rawHeight = maxY - minY;
       if (Number.isFinite(rawHeight) && rawHeight > 0.05) {
         const targetHeight = 1.48;
-        const scaleFactor = Math.max(0.01, Math.min(40, targetHeight / rawHeight));
+        // Clamp tall ear protrusions (fox/bunny) so torso & head size match all other characters
+        const effectiveHeight = Math.min(rawHeight, 1.54);
+        const scaleFactor = Math.max(0.01, Math.min(40, targetHeight / effectiveHeight));
         const headBandY = minY + rawHeight * 0.52;
         let uMinX = Infinity;
         let uMaxX = -Infinity;
@@ -1434,8 +1101,16 @@ export function buildBabylonAnimalRig(
             if (pt.z > uMaxZ) uMaxZ = pt.z;
           }
         }
-        const cx = Number.isFinite(uMinX) ? (uMinX + uMaxX) * 0.5 : (minX + maxX) * 0.5;
-        const cz = Number.isFinite(uMinZ) ? (uMinZ + uMaxZ) * 0.5 : (minZ + maxZ) * 0.5;
+        const cx = Number.isFinite(coreMinX)
+          ? (coreMinX + coreMaxX) * 0.5
+          : Number.isFinite(uMinX)
+            ? (uMinX + uMaxX) * 0.5
+            : (minX + maxX) * 0.5;
+        const cz = Number.isFinite(coreMinZ)
+          ? (coreMinZ + coreMaxZ) * 0.5
+          : Number.isFinite(uMinZ)
+            ? (uMinZ + uMaxZ) * 0.5
+            : (minZ + maxZ) * 0.5;
         glbWrapper.scaling.setAll(scaleFactor);
         glbWrapper.position.set(
           -cx * scaleFactor,
@@ -1479,7 +1154,7 @@ export function buildBabylonAnimalRig(
           scene,
           modelHolder,
           uid,
-          def.id,
+          'generic',
           def.accentColor,
           meshes,
           mats,

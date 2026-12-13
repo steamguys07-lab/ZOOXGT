@@ -153,7 +153,7 @@ async function drainQueue(): Promise<void> {
   if (workerRunning || queuePaused) return;
   workerRunning = true;
   const mobile = isMobileDevice();
-  const stepPauseMs = mobile ? 56 : 28;
+  const stepPauseMs = mobile ? 32 : 8;
   try {
     while (jobQueue.length > 0) {
       if (queuePaused) break;
@@ -388,61 +388,6 @@ export function requestCarThumbnail(
   });
 }
 
-function normalizeAnimalThumbnailCanvas(source: HTMLCanvasElement, outSize: number): string {
-  const sw = source.width;
-  const sh = source.height;
-  const work = document.createElement('canvas');
-  work.width = sw;
-  work.height = sh;
-  const wCtx = work.getContext('2d');
-  if (!wCtx) return source.toDataURL('image/png');
-  wCtx.drawImage(source, 0, 0);
-
-  let minX = sw;
-  let minY = sh;
-  let maxX = -1;
-  let maxY = -1;
-  try {
-    const data = wCtx.getImageData(0, 0, sw, sh).data;
-    for (let y = 0; y < sh; y++) {
-      const rowOff = y * sw * 4;
-      for (let x = 0; x < sw; x++) {
-        if (data[rowOff + x * 4 + 3] > 10) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-  } catch {
-    return source.toDataURL('image/png');
-  }
-
-  if (maxX <= minX || maxY <= minY) {
-    return source.toDataURL('image/png');
-  }
-
-  const cropW = maxX - minX + 1;
-  const cropH = maxY - minY + 1;
-  const out = document.createElement('canvas');
-  out.width = outSize;
-  out.height = outSize;
-  const oCtx = out.getContext('2d');
-  if (!oCtx) return source.toDataURL('image/png');
-
-  oCtx.imageSmoothingEnabled = true;
-  oCtx.imageSmoothingQuality = 'high';
-  const targetSpan = outSize * 0.88;
-  const scale = Math.min(targetSpan / cropW, targetSpan / cropH);
-  const drawW = cropW * scale;
-  const drawH = cropH * scale;
-  const dx = (outSize - drawW) * 0.5;
-  const dy = (outSize - drawH) * 0.52;
-  oCtx.drawImage(work, minX, minY, cropW, cropH, dx, dy, drawW, drawH);
-  return out.toDataURL('image/png');
-}
-
 export function requestAnimalThumbnail(
   characterId: string,
   onReady: (url: string) => void,
@@ -462,14 +407,12 @@ export function requestAnimalThumbnail(
       return;
     }
 
-    const mobile = isMobileDevice();
-    const outSize = mobile ? 128 : 180;
-    const renderSize = mobile ? 168 : 240;
-    const ctx = getSharedContext(renderSize, renderSize);
-    const alpha = Math.PI * 0.35;
-    const beta = 1.18;
-    ctx.camera.alpha = alpha;
-    ctx.camera.beta = beta;
+    const portSize = isMobileDevice() ? 128 : 180;
+    const ctx = getSharedContext(portSize, portSize);
+    // Uniform 3/4 portrait camera for ALL normalized 1.48m tall characters
+    // so fox, bunny, panda, and procedural drivers have identical angle and scale.
+    ctx.camera.alpha = Math.PI * 0.35;
+    ctx.camera.beta = 1.18;
     ctx.camera.radius = 2.75;
     ctx.camera.setTarget(new Vector3(0, 0.78, 0));
 
@@ -484,33 +427,28 @@ export function requestAnimalThumbnail(
     );
 
     try {
-      await waitWithTimeout(rig.readyPromise, 4000);
+      await waitWithTimeout(rig.readyPromise, 3500);
       if (!rig.modelLoaded || rig.disposed) {
         return;
       }
-      const texDeadline = performance.now() + 1400;
-      while (!areAnimalRigTexturesReady(rig) && performance.now() < texDeadline && !rig.disposed) {
-        await new Promise<void>((res) => window.setTimeout(res, 40));
+      if (!areAnimalRigTexturesReady(rig)) {
+        await new Promise<void>((res) => window.setTimeout(res, 60));
       }
-      if (rig.disposed) return;
-
       updateBabylonAnimalPose(rig, 'idle', 0.2, 0.016, 0);
-      rig.root.computeWorldMatrix(true);
 
-      const skipSet = new Set<unknown>([
-        rig.teamRing,
-        rig.stunRing,
-        rig.infectedMarker,
-        ...rig.knifeNode.getChildMeshes(false),
-      ]);
+      // Fit portrait camera uniformly around core body/head meshes (excluding rear tail & rings)
+      // so fox, bunny, panda, and procedural drivers have identical visual scale in icons.
+      rig.root.computeWorldMatrix(true);
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
       let maxY = -Infinity;
       let minZ = Infinity;
       let maxZ = -Infinity;
+      const skipSet = new Set<unknown>([rig.teamRing, rig.stunRing, rig.infectedMarker]);
       for (const m of rig.meshes) {
         if (skipSet.has(m) || !m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) continue;
+        if (m.name.toLowerCase().includes('tail')) continue;
         m.computeWorldMatrix(true);
         const bi = m.getBoundingInfo();
         if (!bi) continue;
@@ -529,6 +467,8 @@ export function requestAnimalThumbnail(
         const cz = (minZ + maxZ) * 0.5;
         const center = new Vector3(cx, cy, cz);
 
+        const alpha = Math.PI * 0.35;
+        const beta = 1.18;
         const sa = Math.sin(alpha);
         const ca = Math.cos(alpha);
         const sb = Math.sin(beta);
@@ -538,9 +478,11 @@ export function requestAnimalThumbnail(
         const right = Vector3.Cross(new Vector3(0, 1, 0), fwd).normalize();
         const up = Vector3.Cross(right, fwd).normalize();
 
-        const tanHalf = Math.tan(ctx.camera.fov * 0.5);
-        const fill = 0.86;
-        let reqRadius = 1.6;
+        const tanHalfV = Math.tan(ctx.camera.fov * 0.5);
+        const tanHalfH = tanHalfV;
+        const fill = 0.84;
+
+        let reqRadius = 2.25;
         for (const x of [minX, maxX]) {
           for (const y of [minY, maxY]) {
             for (const z of [minZ, maxZ]) {
@@ -548,22 +490,22 @@ export function requestAnimalThumbnail(
               const px = Math.abs(Vector3.Dot(d, right));
               const py = Math.abs(Vector3.Dot(d, up));
               const towardCam = Vector3.Dot(d, camDir);
-              const rH = px / (fill * tanHalf) + towardCam;
-              const rV = py / (fill * tanHalf) + towardCam;
+              const rH = px / (fill * tanHalfH) + towardCam;
+              const rV = py / (fill * tanHalfV) + towardCam;
               if (rH > reqRadius) reqRadius = rH;
               if (rV > reqRadius) reqRadius = rV;
             }
           }
         }
         ctx.camera.setTarget(center);
-        ctx.camera.radius = reqRadius;
+        ctx.camera.radius = Math.min(2.85, Math.max(2.15, reqRadius));
       }
 
       await waitWithTimeout(ctx.scene.whenReadyAsync(true), 1200);
       ctx.scene.render();
       ctx.scene.render();
 
-      const url = normalizeAnimalThumbnailCanvas(ctx.canvas, outSize);
+      const url = ctx.canvas.toDataURL('image/png');
       if (url && url.length > 200) {
         if (areAnimalRigTexturesReady(rig)) {
           animalThumbCache.set(key, url);

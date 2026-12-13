@@ -57,6 +57,7 @@ export interface RallySceneryCtx {
   scene: Scene;
   quality: GraphicsQuality;
   isLow: boolean;
+  isMobile?: boolean;
   isWet: boolean;
   weather: string;
   propLodDist: number;
@@ -203,6 +204,7 @@ function strip(
 
 export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<RallySceneryHooks | null> {
   const { scene, quality, isWet } = ctx;
+  const isCompact = ctx.isLow || Boolean(ctx.isMobile);
   const check = ctx.checkpoint ?? (async () => false);
   const report = ctx.onProgress;
   const detail = quality === 'low' ? 0 : quality === 'medium' ? 1 : 2;
@@ -232,16 +234,16 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
   // ---------------------------------------------------------------------------------------------
   // textures & materials
   // ---------------------------------------------------------------------------------------------
-  const asphaltTex = makeWornAsphaltTexture(scene);
-  const dirtTex = makeDirtTexture(scene);
-  const mudTex = makeMudTexture(scene);
-  const rockTex = makeRockTexture(scene);
-  const groundTex = makeMountainGroundTexture(scene);
+  const asphaltTex = makeWornAsphaltTexture(scene, isCompact);
+  const dirtTex = makeDirtTexture(scene, isCompact);
+  const mudTex = makeMudTexture(scene, isCompact);
+  const rockTex = makeRockTexture(scene, isCompact);
+  const groundTex = makeMountainGroundTexture(scene, isCompact);
   groundTex.uScale = 1;
   groundTex.vScale = 1;
-  const concreteTex = makeConcreteTexture(scene);
-  const stoneTex = makeStoneBlockTexture(scene);
-  const woodTex = makeWoodTexture(scene);
+  const concreteTex = makeConcreteTexture(scene, isCompact);
+  const stoneTex = makeStoneBlockTexture(scene, isCompact);
+  const woodTex = makeWoodTexture(scene, isCompact);
   const signTex = makeSignAtlas(scene);
   const tapeTex = makeTapeTexture(scene);
   const checkerTex = makeCheckerTexture(scene);
@@ -300,11 +302,11 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
     m.material = mat;
     g.items.push(m);
   };
-  const propLod = ctx.propLodDist + 60;
+  const propLod = ctx.propLodDist + (isCompact ? 35 : 60);
   const addStatic = (m: Mesh | null, mat: Material, receive = false): void => {
     if (!m) return;
     m.material = mat;
-    m.receiveShadows = receive && quality !== 'low';
+    m.receiveShadows = receive && quality === 'high' && !ctx.isMobile;
     m.isPickable = false;
     m.cullingStrategy = Mesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
     m.freezeWorldMatrix();
@@ -494,7 +496,7 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
   // 1. TERRAIN TILES
   // ---------------------------------------------------------------------------------------------
   {
-    const MARGIN = 900;
+    const MARGIN = isCompact ? 420 : 760;
     const TILE = 384;
     const SUB = 96;
     const x0 = Math.floor((minX - MARGIN) / TILE) * TILE;
@@ -508,6 +510,24 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
     const cD = hex3('#a3957a'); // dust / gravel verge
     const cAlp = hex3('#9c9a82'); // alpine scree
     const stepLow = detail === 0 ? 8 : 6;
+    const subNX = Math.max(1, Math.round((x1 - x0) / SUB));
+    const subNZ = Math.max(1, Math.round((z1 - z0) / SUB));
+    const subSteps = new Uint8Array(subNX * subNZ);
+    for (let ix = 0; ix < subNX; ix++) {
+      const sx = x0 + ix * SUB;
+      for (let iz = 0; iz < subNZ; iz++) {
+        const sz = z0 + iz * SUB;
+        const cq = query(sx + SUB / 2, sz + SUB / 2, 130);
+        const dm = cq ? Math.max(0, cq.dEdge) : 9999;
+        subSteps[ix * subNZ + iz] = dm < 62 ? stepLow : dm < 190 ? 24 : 48;
+      }
+    }
+    const stepAtSub = (sx: number, sz: number): number => {
+      const ix = Math.round((sx - x0) / SUB);
+      const iz = Math.round((sz - z0) / SUB);
+      if (ix < 0 || ix >= subNX || iz < 0 || iz >= subNZ) return -1;
+      return subSteps[ix * subNZ + iz];
+    };
     for (let tx = x0; tx < x1; tx += TILE) {
       for (let tz = z0; tz < z1; tz += TILE) {
         const pos: number[] = [];
@@ -516,9 +536,7 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
         const idx: number[] = [];
         for (let sx = tx; sx < tx + TILE; sx += SUB) {
           for (let sz = tz; sz < tz + TILE; sz += SUB) {
-            const cq = query(sx + SUB / 2, sz + SUB / 2, 130);
-            const dm = cq ? Math.max(0, cq.dEdge) : 9999;
-            const step = dm < 62 ? stepLow : dm < 190 ? 24 : 48;
+            const step = stepAtSub(sx, sz);
             const n = SUB / step;
             const hs = new Float32Array((n + 1) * (n + 1));
             for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) hs[i * (n + 1) + j] = terrainH(sx + i * step, sz + j * step, step > 6);
@@ -630,11 +648,17 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
             const outerMaxX = sx + SUB >= x1;
             const outerMinZ = sz === z0;
             const outerMaxZ = sz + SUB >= z1;
-            for (let t = 0; t < n; t++) {
-              skirt(base + t, base + t + 1, outerMinX);
-              skirt(base + n * row + t, base + n * row + t + 1, outerMaxX);
-              skirt(base + t * row, base + (t + 1) * row, outerMinZ);
-              skirt(base + t * row + n, base + (t + 1) * row + n, outerMaxZ);
+            const needMinX = outerMinX || stepAtSub(sx - SUB, sz) !== step;
+            const needMaxX = outerMaxX || stepAtSub(sx + SUB, sz) !== step;
+            const needMinZ = outerMinZ || stepAtSub(sx, sz - SUB) !== step;
+            const needMaxZ = outerMaxZ || stepAtSub(sx, sz + SUB) !== step;
+            if (needMinX || needMaxX || needMinZ || needMaxZ) {
+              for (let t = 0; t < n; t++) {
+                if (needMinX) skirt(base + t, base + t + 1, outerMinX);
+                if (needMaxX) skirt(base + n * row + t, base + n * row + t + 1, outerMaxX);
+                if (needMinZ) skirt(base + t * row, base + (t + 1) * row, outerMinZ);
+                if (needMaxZ) skirt(base + t * row + n, base + (t + 1) * row + n, outerMaxZ);
+              }
             }
           }
         }
@@ -650,7 +674,7 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
         const m = new Mesh(`rally_terrain_${tx}_${tz}`, scene);
         vd.applyToMesh(m);
         m.material = terrainMat;
-        m.receiveShadows = quality !== 'low';
+        m.receiveShadows = quality === 'high' && !ctx.isMobile;
         m.isPickable = false;
         m.cullingStrategy = Mesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
         m.freezeWorldMatrix();
@@ -1288,7 +1312,18 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
       b.m.push(...mat.toArray());
       b.c.push(tintRGB[0] * shade, tintRGB[1] * shade, tintRGB[2] * shade, 1);
     };
-    const maxTrees = Math.round((quality === 'low' ? 1700 : quality === 'medium' ? 2900 : 3900));
+    const maxTrees =
+      quality === 'low'
+        ? ctx.isMobile
+          ? 420
+          : 680
+        : ctx.isMobile
+          ? quality === 'medium'
+            ? 880
+            : 1250
+          : quality === 'medium'
+            ? 2100
+            : 3400;
     let nTrees = 0;
     const anchors = ptsStage.length;
     const perAnchor = Math.max(1, Math.round((maxTrees / (anchors / 7)) / 2));
@@ -1317,7 +1352,7 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
       }
     }
     // boulders and cliff blocks (kept safely outside carriageway, tunnel portals, and bridge)
-    const maxRocks = Math.round(520 * density);
+    const maxRocks = Math.round((isCompact ? 260 : 480) * density);
     for (let n = 0; n < maxRocks; n++) {
       const k = Math.floor(rnd() * anchors);
       const gi = ptsStage[k];
@@ -1401,7 +1436,14 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
       mesh.material = kind === 'tree' ? foliageMat : rockMat;
       mesh.isPickable = false;
       mesh.cullingStrategy = Mesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
-      mesh.addLODLevel(kind === 'tree' ? propLod + 120 : kind === 'road_rock' ? Math.max(propLod + 180, 520) : propLod + 40, null);
+      mesh.addLODLevel(
+        kind === 'tree'
+          ? propLod + (isCompact ? 55 : 110)
+          : kind === 'road_rock'
+            ? Math.max(propLod + 180, 520)
+            : propLod + (isCompact ? 20 : 35),
+        null,
+      );
       mesh.freezeWorldMatrix();
       ctx.meshes.push(mesh);
       if (await check()) {
@@ -1421,7 +1463,7 @@ export async function buildRallySceneryAsync(ctx: RallySceneryCtx): Promise<Rall
   {
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
-    const n = Math.round(30 * density);
+    const n = Math.round((isCompact ? 14 : 26) * density);
     for (let i = 0; i < n; i++) {
       const x = cx + (rnd() - 0.5) * 2800;
       const z = cz + (rnd() - 0.5) * 3200;

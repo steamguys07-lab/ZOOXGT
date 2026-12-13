@@ -1,6 +1,6 @@
 const config = {
-  appId: 'com.zoox.game',
-  appName: 'ZOOX',
+  appId: 'com.VELTRIX.com',
+  appName: 'VELTRIX',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

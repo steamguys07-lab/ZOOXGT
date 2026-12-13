@@ -227,6 +227,8 @@ interface ActiveRoom {
   carBotIds: string[];
   matchReadyPlayers: Set<string>;
   matchReadyDeadlineMs: number;
+  matchWaitingSync: boolean;
+  flushPendingSyncTick?: () => void;
   introSkipVotes: Set<string>;
   loopTimer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout> | null;
   reviveCounts: Map<string, number>;
@@ -917,8 +919,18 @@ export class MultiplayerManager {
     }
 
     if (type === 'match_ready' && room.status === 'playing') {
+      const added = !room.matchReadyPlayers.has(session.playerId);
       room.matchReadyPlayers.add(session.playerId);
-      this.evaluateRoomMatchReady(room);
+      const released = this.evaluateRoomMatchReady(room);
+      if (released) {
+        room.flushPendingSyncTick?.();
+      } else {
+        if (added) {
+          this.broadcastMatchSync(room);
+        } else {
+          this.sendMatchSyncTo(ws, room);
+        }
+      }
       return;
     }
 
@@ -1001,6 +1013,7 @@ export class MultiplayerManager {
       carBotIds: [],
       matchReadyPlayers: new Set(),
       matchReadyDeadlineMs: 0,
+      matchWaitingSync: false,
       introSkipVotes: new Set(),
       loopTimer: null,
       reviveCounts: new Map(),
@@ -1086,7 +1099,7 @@ export class MultiplayerManager {
     }
     this.send(session.ws, { type: 'room_joined', room: this.toRoomState(room) });
     if (room.carChaosSim) {
-      if (room.carChaosSim.status !== 'intro' || room.carChaosSim.introElapsedMs > 0) {
+      if (!room.matchWaitingSync && (room.carChaosSim.status !== 'intro' || room.carChaosSim.introElapsedMs > 0)) {
         room.matchReadyPlayers.add(session.playerId);
       }
       const snap = this.attachIntroSkipMeta(
@@ -1097,21 +1110,46 @@ export class MultiplayerManager {
         type: 'match_started',
         snapshot: snap,
       });
+      this.sendMatchSyncTo(session.ws, room);
+      if (room.matchWaitingSync) {
+        this.broadcastMatchSync(room);
+      }
     } else if (room.hideSeekSim) {
+      if (!room.matchWaitingSync) {
+        room.matchReadyPlayers.add(session.playerId);
+      }
       this.send(session.ws, {
         type: 'match_started',
         snapshot: room.hideSeekSim.getSnapshotForPlayer(session.playerId),
       });
+      this.sendMatchSyncTo(session.ws, room);
+      if (room.matchWaitingSync) {
+        this.broadcastMatchSync(room);
+      }
     } else if (room.infectionSim) {
+      if (!room.matchWaitingSync) {
+        room.matchReadyPlayers.add(session.playerId);
+      }
       this.send(session.ws, {
         type: 'match_started',
         snapshot: room.infectionSim.getSnapshotForPlayer(session.playerId),
       });
+      this.sendMatchSyncTo(session.ws, room);
+      if (room.matchWaitingSync) {
+        this.broadcastMatchSync(room);
+      }
     } else if (room.sim) {
+      if (!room.matchWaitingSync) {
+        room.matchReadyPlayers.add(session.playerId);
+      }
       this.send(session.ws, {
         type: 'match_started',
         snapshot: room.sim.getSnapshot(),
       });
+      this.sendMatchSyncTo(session.ws, room);
+      if (room.matchWaitingSync) {
+        this.broadcastMatchSync(room);
+      }
     }
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
   }
@@ -1135,8 +1173,14 @@ export class MultiplayerManager {
       room.hostId = room.members[0].playerId;
     }
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
+    if (room.status === 'playing' && room.matchWaitingSync) {
+      if (this.evaluateRoomMatchReady(room)) {
+        room.flushPendingSyncTick?.();
+      } else {
+        this.broadcastMatchSync(room);
+      }
+    }
     if (room.status === 'playing' && room.carChaosSim?.status === 'intro') {
-      this.evaluateRoomMatchReady(room);
       if (!this.evaluateIntroSkip(room)) {
         this.broadcastIntroVoteSnapshot(room, false);
       }
@@ -1185,8 +1229,14 @@ export class MultiplayerManager {
       room.sim.setPlayerConnected(session.playerId, false);
     }
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
+    if (room.status === 'playing' && room.matchWaitingSync) {
+      if (this.evaluateRoomMatchReady(room)) {
+        room.flushPendingSyncTick?.();
+      } else {
+        this.broadcastMatchSync(room);
+      }
+    }
     if (room.status === 'playing' && room.carChaosSim?.status === 'intro') {
-      this.evaluateRoomMatchReady(room);
       if (!this.evaluateIntroSkip(room)) {
         this.broadcastIntroVoteSnapshot(room, false);
       }
@@ -1278,7 +1328,8 @@ export class MultiplayerManager {
 
       room.carChaosSim = new CarChaosWorld(participants, room.carChaosSettings, true);
       room.matchReadyPlayers.clear();
-      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 30_000 : 2_500);
+      room.matchWaitingSync = true;
+      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 45_000 : 2_500);
       room.introSkipVotes.clear();
 
       const initSnap = this.attachIntroSkipMeta(
@@ -1291,6 +1342,7 @@ export class MultiplayerManager {
           ws.send(initPayload);
         }
       }
+      this.broadcastMatchSync(room);
 
       // Server loop: ~60 Hz, drift-corrected. Physics is fixed-step inside the sim (60 Hz);
       // binary state frames go out every NET_SEND_EVERY_STEPS physics steps (30 Hz, uniform in
@@ -1301,12 +1353,12 @@ export class MultiplayerManager {
       const JSON_BACKLOG_BYTES = 48 * 1024;
       let lastTickTime = Date.now();
       let nextTickAt = lastTickTime + LOOP_MS;
-      let introHoldActive = true;
       let lastBroadcastStatus: string = room.carChaosSim.status;
       let lastSentStep = 0;
       let lastBotAiStep = -2;
       let lastJsonAt = 0;
       let lastKeyframeAt = 0;
+      let lastSyncBroadcastAt = Date.now();
 
       const scheduleNext = () => {
         if (!room.carChaosSim || room.status === 'lobby') return;
@@ -1328,23 +1380,30 @@ export class MultiplayerManager {
         const sim = room.carChaosSim;
         if (!sim) return;
 
-        // Hold intro progression at t=0 until connected players finish shader/GLB prewarm
+        // Hold intro progression at t=0 until all connected players finish scene/shader loading
         let forceIntroStartBroadcast = false;
-        if (introHoldActive && sim.status === 'intro' && sim.introElapsedMs === 0) {
-          let allReady = true;
-          for (const [pid, ws] of room.sockets.entries()) {
-            if (ws.readyState === WebSocket.OPEN && !room.matchReadyPlayers.has(pid)) {
-              allReady = false;
-              break;
+        if (room.matchWaitingSync && sim.status === 'intro' && sim.introElapsedMs === 0) {
+          const allReady = this.evaluateRoomMatchReady(room);
+          const nowSync = Date.now();
+          if (!allReady && nowSync < room.matchReadyDeadlineMs) {
+            if (nowSync - lastSyncBroadcastAt >= 650) {
+              lastSyncBroadcastAt = nowSync;
+              this.broadcastMatchSync(room);
             }
-          }
-          if (!allReady && Date.now() < room.matchReadyDeadlineMs) {
-            lastTickTime = Date.now();
-            nextTickAt = lastTickTime + LOOP_MS;
+            lastTickTime = nowSync;
+            nextTickAt = nowSync + 25;
             scheduleNext();
             return;
           }
-          introHoldActive = false;
+          room.matchWaitingSync = false;
+          room.matchReadyDeadlineMs = 0;
+          room.flushPendingSyncTick = undefined;
+          this.broadcastMatchSync(room);
+          forceIntroStartBroadcast = true;
+          lastTickTime = nowSync - 16;
+          nextTickAt = nowSync + LOOP_MS;
+        } else if (!room.matchWaitingSync && sim.status === 'intro' && sim.introElapsedMs === 0) {
+          room.flushPendingSyncTick = undefined;
           forceIntroStartBroadcast = true;
           lastTickTime = Date.now() - 16;
           nextTickAt = Date.now() + LOOP_MS;
@@ -1426,6 +1485,16 @@ export class MultiplayerManager {
         scheduleNext();
       };
 
+      room.flushPendingSyncTick = () => {
+        if (!room.carChaosSim || room.status === 'lobby') return;
+        if (room.loopTimer) {
+          clearTimeout(room.loopTimer);
+          room.loopTimer = null;
+        }
+        room.flushPendingSyncTick = undefined;
+        safeTick();
+      };
+
       scheduleNext();
       return;
     }
@@ -1444,16 +1513,35 @@ export class MultiplayerManager {
         room.hideSeekSettings,
       );
 
+      room.matchReadyPlayers.clear();
+      room.matchWaitingSync = true;
+      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 45_000 : 2_500);
+
       for (const [playerId, ws] of room.sockets.entries()) {
         this.send(ws, {
           type: 'match_started',
           snapshot: room.hideSeekSim.getSnapshotForPlayer(playerId),
         });
       }
+      this.broadcastMatchSync(room);
 
       const TICK_MS = 1000 / 30;
+      let lastSyncAt = Date.now();
       room.loopTimer = setInterval(() => {
         if (!room.hideSeekSim) return;
+        if (room.matchWaitingSync) {
+          const now = Date.now();
+          if (!this.evaluateRoomMatchReady(room) && now < room.matchReadyDeadlineMs) {
+            if (now - lastSyncAt >= 650) {
+              lastSyncAt = now;
+              this.broadcastMatchSync(room);
+            }
+            return;
+          }
+          room.matchWaitingSync = false;
+          room.matchReadyDeadlineMs = 0;
+          this.broadcastMatchSync(room);
+        }
         room.hideSeekSim.step(TICK_MS / 1000);
 
         for (const [playerId, ws] of room.sockets.entries()) {
@@ -1486,6 +1574,9 @@ export class MultiplayerManager {
         })),
         room.infectionSettings,
       );
+      room.matchReadyPlayers.clear();
+      room.matchWaitingSync = true;
+      room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 45_000 : 2_500);
 
       for (const [playerId, ws] of room.sockets.entries()) {
         this.send(ws, {
@@ -1493,10 +1584,25 @@ export class MultiplayerManager {
           snapshot: room.infectionSim.getSnapshotForPlayer(playerId),
         });
       }
+      this.broadcastMatchSync(room);
 
       const TICK_MS = 1000 / 30;
+      let lastSyncAt = Date.now();
       room.loopTimer = setInterval(() => {
         if (!room.infectionSim) return;
+        if (room.matchWaitingSync) {
+          const now = Date.now();
+          if (!this.evaluateRoomMatchReady(room) && now < room.matchReadyDeadlineMs) {
+            if (now - lastSyncAt >= 650) {
+              lastSyncAt = now;
+              this.broadcastMatchSync(room);
+            }
+            return;
+          }
+          room.matchWaitingSync = false;
+          room.matchReadyDeadlineMs = 0;
+          this.broadcastMatchSync(room);
+        }
         room.infectionSim.step(TICK_MS / 1000);
 
         for (const [playerId, ws] of room.sockets.entries()) {
@@ -1536,15 +1642,33 @@ export class MultiplayerManager {
 
     const mode: GameMode = room.mode;
     room.sim = new PhysicsWorld(room.worldId, mode, configs, room.ropeLength);
+    room.matchReadyPlayers.clear();
+    room.matchWaitingSync = true;
+    room.matchReadyDeadlineMs = Date.now() + (room.sockets.size > 0 ? 45_000 : 2_500);
 
     this.broadcastRoom(room, {
       type: 'match_started',
       snapshot: room.sim.getSnapshot(),
     });
+    this.broadcastMatchSync(room);
 
     const TICK_MS = 1000 / 30;
+    let lastSyncAt = Date.now();
     room.loopTimer = setInterval(() => {
       if (!room.sim) return;
+      if (room.matchWaitingSync) {
+        const now = Date.now();
+        if (!this.evaluateRoomMatchReady(room) && now < room.matchReadyDeadlineMs) {
+          if (now - lastSyncAt >= 650) {
+            lastSyncAt = now;
+            this.broadcastMatchSync(room);
+          }
+          return;
+        }
+        room.matchWaitingSync = false;
+        room.matchReadyDeadlineMs = 0;
+        this.broadcastMatchSync(room);
+      }
       const snap = room.sim.step(TICK_MS / 1000);
       for (const ev of snap.events) {
         if (ev.type === 'revive' && ev.teamId !== undefined) {
@@ -1681,8 +1805,8 @@ export class MultiplayerManager {
     if (first && first.finished && first.finishTimeMs && !first.playerId.startsWith('carbot_')) {
       const modeLabel =
         room.carChaosSettings.raceFormat === 'knockout'
-          ? `ZOOX GP Eliminazione (${room.carChaosSettings.knockoutIntervalSec}s)`
-          : `ZOOX GP (${room.carChaosSettings.laps} Giri)`;
+          ? `VELTRIX GP Eliminazione (${room.carChaosSettings.knockoutIntervalSec}s)`
+          : `VELTRIX GP (${room.carChaosSettings.laps} Giri)`;
       storage.addLeaderboardEntry({
         worldId: 'circuit',
         mode: modeLabel,
@@ -1733,10 +1857,57 @@ export class MultiplayerManager {
     room.hideSeekSim = null;
     room.carChaosSim = null;
     room.carBotIds = [];
+    room.matchReadyPlayers.clear();
+    room.matchReadyDeadlineMs = 0;
+    room.matchWaitingSync = false;
+    room.flushPendingSyncTick = undefined;
     room.introSkipVotes.clear();
     room.status = 'lobby';
     for (const m of room.members) m.ready = false;
     this.broadcastRoom(room, { type: 'room_update', room: this.toRoomState(room) });
+  }
+
+  private getMatchSyncStatus(room: ActiveRoom): { waiting: boolean; readyCount: number; totalCount: number } {
+    let totalCount = 0;
+    let readyCount = 0;
+    for (const [pid, ws] of room.sockets.entries()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        totalCount++;
+        if (room.matchReadyPlayers.has(pid)) {
+          readyCount++;
+        }
+      }
+    }
+    return {
+      waiting: room.matchWaitingSync,
+      readyCount,
+      totalCount: Math.max(totalCount, room.members.length > 0 && totalCount === 0 ? room.members.length : totalCount),
+    };
+  }
+
+  private sendMatchSyncTo(ws: WebSocket, room: ActiveRoom): void {
+    const status = this.getMatchSyncStatus(room);
+    this.send(ws, {
+      type: 'match_sync',
+      waiting: status.waiting,
+      readyCount: status.readyCount,
+      totalCount: status.totalCount,
+    });
+  }
+
+  private broadcastMatchSync(room: ActiveRoom): void {
+    const status = this.getMatchSyncStatus(room);
+    const payload = JSON.stringify({
+      type: 'match_sync',
+      waiting: status.waiting,
+      readyCount: status.readyCount,
+      totalCount: status.totalCount,
+    });
+    for (const ws of room.sockets.values()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
   }
 
   private getIntroSkipVoteState(room: ActiveRoom): { voters: string[]; required: number } {
@@ -1784,25 +1955,28 @@ export class MultiplayerManager {
     }
   }
 
-  private evaluateRoomMatchReady(room: ActiveRoom): void {
-    if (
-      room.status !== 'playing' ||
-      !room.carChaosSim ||
-      room.carChaosSim.status !== 'intro' ||
-      room.carChaosSim.introElapsedMs !== 0
-    ) {
-      return;
+  private evaluateRoomMatchReady(room: ActiveRoom): boolean {
+    if (room.status !== 'playing' || !room.matchWaitingSync) {
+      return false;
     }
-    let allReady = true;
+    let openCount = 0;
+    let readyCount = 0;
     for (const [pid, ws] of room.sockets.entries()) {
-      if (ws.readyState === WebSocket.OPEN && !room.matchReadyPlayers.has(pid)) {
-        allReady = false;
-        break;
+      if (ws.readyState === WebSocket.OPEN) {
+        openCount++;
+        if (room.matchReadyPlayers.has(pid)) {
+          readyCount++;
+        }
       }
     }
+    const allReady = openCount > 0 && readyCount >= openCount;
     if (allReady) {
+      room.matchWaitingSync = false;
       room.matchReadyDeadlineMs = 0;
+      this.broadcastMatchSync(room);
+      return true;
     }
+    return false;
   }
 
   private evaluateIntroSkip(room: ActiveRoom): boolean {
@@ -1811,8 +1985,10 @@ export class MultiplayerManager {
     }
     const { voters, required } = this.getIntroSkipVoteState(room);
     if (required > 0 && voters.length >= required) {
+      room.matchWaitingSync = false;
       room.matchReadyDeadlineMs = 0;
       room.carChaosSim.skipIntro();
+      this.broadcastMatchSync(room);
       this.broadcastIntroVoteSnapshot(room, true);
       return true;
     }
@@ -1821,6 +1997,7 @@ export class MultiplayerManager {
 
   private destroyRoom(room: ActiveRoom): void {
     this.clearRoomInvites(room.roomId);
+    room.flushPendingSyncTick = undefined;
     if (room.loopTimer) {
       clearTimeout(room.loopTimer);
       clearInterval(room.loopTimer);

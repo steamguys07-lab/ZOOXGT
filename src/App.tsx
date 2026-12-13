@@ -37,13 +37,18 @@ import { SkinAvatar } from './components/SkinAvatar.tsx';
 import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
 import {
+  preloadAllAnimalAssets,
   preloadAnimalGlb,
-  preloadColormapAsset,
 } from './game/babylonAnimalCharacter.ts';
 import { prewarmCarEnvironmentFaces } from './game/carEnvironment.ts';
 import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
 import { detectRecommendedQuality, isMobileDevice } from './game/qualityDetect.ts';
-import { prewarmGarageThumbnails } from './game/studioThumbnails.ts';
+import {
+  prewarmGarageThumbnails,
+  setStudioThumbnailsPaused,
+} from './game/studioThumbnails.ts';
+import { setTrackPreviewPaused } from './game/trackPreviewCapture.ts';
+import { useAppUpdater } from './hooks/useAppUpdater.ts';
 import { useLandscapeLock } from './hooks/useLandscapeLock.ts';
 import { usePWAInstall } from './hooks/usePWAInstall.ts';
 import {
@@ -61,7 +66,6 @@ import {
 import {
   BATTLE_PASS_TIERS,
   BotDifficulty,
-  CarCameraMode,
   CarChaosKnockoutIntervalSec,
   CarChaosRaceFormat,
   CarConfig,
@@ -99,7 +103,6 @@ import {
 const CACHED_PROFILE_KEY = 'cc_cached_profile';
 const PENDING_SYNC_KEY = 'cc_pending_guest_sync';
 const CAR_CAM_SCALE_KEY = 'cc_car_cam_scale';
-const CAR_CAM_MODE_KEY = 'cc_car_cam_mode';
 const CAR_CAM_SCALE_VICINA_MIGRATION_KEY = 'cc_cam_vicina_v1';
 
 function loadCarCamScale(): number {
@@ -115,20 +118,12 @@ function loadCarCamScale(): number {
     }
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.round(Math.min(1.4, Math.max(0.65, parsed)) * 100) / 100;
+      return Math.round(Math.min(1.4, Math.max(0.8, parsed)) * 100) / 100;
     }
   } catch {
     // ignore
   }
   return 0.8;
-}
-
-function loadCarCamMode(): CarCameraMode {
-  try {
-    return localStorage.getItem(CAR_CAM_MODE_KEY) === 'hood' ? 'hood' : 'chase';
-  } catch {
-    return 'chase';
-  }
 }
 
 function markPendingGuestSync(pending: boolean): void {
@@ -227,22 +222,6 @@ function loadCachedProfile(): PlayerProfile | null {
           equippedCar = { ...equippedCar, modelId: DEFAULT_CAR_CONFIG.modelId };
         }
         localStorage.setItem('cc_default_car_hyperion_v1', '1');
-      }
-      if (localStorage.getItem('cc_default_car_black_spectraflame_v1') !== '1') {
-        if (
-          !parsed.equippedCar ||
-          (equippedCar.bodyColor.toUpperCase() === '#EF4444' &&
-            equippedCar.paintFinish === 'gloss' &&
-            equippedCar.decalId === 'stripes')
-        ) {
-          equippedCar = {
-            ...equippedCar,
-            bodyColor: DEFAULT_CAR_CONFIG.bodyColor,
-            paintFinish: DEFAULT_CAR_CONFIG.paintFinish,
-            decalId: DEFAULT_CAR_CONFIG.decalId,
-          };
-        }
-        localStorage.setItem('cc_default_car_black_spectraflame_v1', '1');
       }
     } catch {
       // ignore storage errors
@@ -398,6 +377,7 @@ export default function App() {
 
   const [room, setRoom] = useState<RoomState | null>(null);
   const [matchInitialSnap, setMatchInitialSnap] = useState<MatchSnapshot | null>(null);
+  const [matchSync, setMatchSync] = useState<{ waiting: boolean; readyCount: number; totalCount: number } | null>(null);
   const [trainingConfig, setTrainingConfig] = useState<{
     worldId: WorldId;
     mode: GameMode;
@@ -430,7 +410,6 @@ export default function App() {
   const [controlScale, setControlScale] = useState<number>(loadControlScale);
   const [controlLayout, setControlLayout] = useState<ControlLayout>(loadControlLayout);
   const [carCamScale, setCarCamScale] = useState<number>(loadCarCamScale);
-  const [carCamMode, setCarCamMode] = useState<CarCameraMode>(loadCarCamMode);
   const [showControlEditor, setShowControlEditor] = useState(false);
   const [soloTrack, setSoloTrack] = useState<CircuitTrackId>(() => getPreferredCircuitTrack());
   const [soloWithBots, setSoloWithBots] = useState(true);
@@ -446,6 +425,7 @@ export default function App() {
 
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const pwa = usePWAInstall();
+  const updater = useAppUpdater();
   const landscape = useLandscapeLock();
   const mpRef = useRef<MultiplayerClient | null>(null);
   const profileRef = useRef<PlayerProfile | null>(profile);
@@ -513,10 +493,9 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     prewarmCarEnvironmentFaces();
-    const initialChar = profileRef.current?.equippedSkin?.characterId || 'fox';
     void Promise.race([
-      Promise.all([preloadColormapAsset(), preloadAnimalGlb(initialChar)]),
-      new Promise<void>((res) => window.setTimeout(res, 1100)),
+      preloadAllAnimalAssets(),
+      new Promise<void>((res) => window.setTimeout(res, 1400)),
     ]).then(() => {
       if (alive) setBootAssetsReady(true);
     });
@@ -897,6 +876,7 @@ export default function App() {
       onRoomJoined: (r) => {
         clearMatchDropTimer();
         setRoom(r);
+        setMatchSync(null);
         setRewards(null);
         if (r.status === 'lobby') setScreen('lobby');
       },
@@ -904,6 +884,7 @@ export default function App() {
         setRoom(r);
         if (r.status === 'lobby') {
           setMatchInitialSnap(null);
+          setMatchSync(null);
           setScreen('lobby');
         }
       },
@@ -911,19 +892,36 @@ export default function App() {
         clearMatchDropTimer();
         setRoom(null);
         setMatchInitialSnap(null);
+        setMatchSync(null);
         soundEngine.stopCarEngine();
         setScreen('home');
         if (reason) showToast(reason);
       },
       onMatchStarted: (snap) => {
         if (screenRef.current !== 'playing') {
+          setStudioThumbnailsPaused(true);
+          setTrackPreviewPaused(true);
           if (profileRef.current?.equippedSkin?.characterId) {
             void preloadAnimalGlb(profileRef.current.equippedSkin.characterId);
           }
+          for (const p of snap.players) {
+            if (p.skin?.characterId) {
+              void preloadAnimalGlb(p.skin.characterId);
+            }
+          }
           setRewards(null);
+          const totalPlayers = Math.max(
+            1,
+            roomRef.current?.members.filter((m) => m.connected).length ??
+              snap.players.filter((p) => !p.isBot && p.connected).length,
+          );
+          setMatchSync({ waiting: true, readyCount: 0, totalCount: totalPlayers });
           setMatchInitialSnap(snap);
           setScreen('playing');
         }
+      },
+      onMatchSync: (info) => {
+        setMatchSync(info);
       },
       onMatchRewards: (data) => {
         commitProfile(() => data.profile);
@@ -1252,6 +1250,8 @@ export default function App() {
     knockoutIntervalSec: CarChaosKnockoutIntervalSec = soloKnockoutInterval,
   ) => {
     soundEngine.unlock();
+    setStudioThumbnailsPaused(true);
+    setTrackPreviewPaused(true);
     if (profileRef.current?.equippedSkin?.characterId) {
       void preloadAnimalGlb(profileRef.current.equippedSkin.characterId);
     }
@@ -1331,22 +1331,10 @@ export default function App() {
   };
 
   const handleCarCamScaleChange = (next: number) => {
-    const clamped = Math.round(Math.min(1.4, Math.max(0.65, next)) * 100) / 100;
+    const clamped = Math.round(Math.min(1.4, Math.max(0.8, next)) * 100) / 100;
     setCarCamScale(clamped);
-    setCarCamMode('chase');
     try {
       localStorage.setItem(CAR_CAM_SCALE_KEY, String(clamped));
-      localStorage.setItem(CAR_CAM_MODE_KEY, 'chase');
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleCarCamModeChange = (mode: CarCameraMode) => {
-    const normalized: CarCameraMode = mode === 'hood' ? 'hood' : 'chase';
-    setCarCamMode(normalized);
-    try {
-      localStorage.setItem(CAR_CAM_MODE_KEY, normalized);
     } catch {
       // ignore
     }
@@ -1366,13 +1354,13 @@ export default function App() {
     (screen !== 'home' || homeSceneReady);
 
   useEffect(() => {
-    if (!bootReady || (screen !== 'customize' && screen !== 'lobby') || !profile) return;
+    if (!bootReady || screen !== 'home' || !profile) return;
     const t = window.setTimeout(() => {
       prewarmGarageThumbnails(
         profile.equippedSkin?.characterId,
         profile.equippedCar?.modelId,
       );
-    }, 320);
+    }, 280);
     return () => window.clearTimeout(t);
   }, [bootReady, screen, profile?.id]);
 
@@ -1413,11 +1401,57 @@ export default function App() {
           <BootLoading3D exiting={bootReady} />
         </CanvasErrorBoundary>
       )}
-      {/* Compact Right-Side Slide-In Notifications (Lobby Invites, Friend Requests & Notices) */}
+      {/* Compact Right-Side Slide-In Notifications (Lobby Invites, Friend Requests, App Updates & Notices) */}
       {(toastQueue.length > 0 ||
         (screen !== 'playing' &&
-          (lobbyInvites.length > 0 || popupFriendReqIds.length > 0))) && (
+          (lobbyInvites.length > 0 ||
+            popupFriendReqIds.length > 0 ||
+            (updater.isNativeApk && updater.updateAvailable && !updater.dismissedBanner)))) && (
         <div className="fixed top-12 sm:top-14 right-2 sm:right-4 z-[65] flex flex-col items-end gap-2 pointer-events-none w-[min(78vw,300px)] sm:w-[300px]">
+          {/* Native APK Update Banner (Install Over Existing App Without Uninstalling) */}
+          {screen !== 'playing' && updater.isNativeApk && updater.updateAvailable && !updater.dismissedBanner && (
+            <div className="pointer-events-auto notify-slide-in w-full game-panel rounded-2xl p-2.5 border-2 border-cyan-300 shadow-[0_5px_0_#07153D] flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-display text-xs font-extrabold text-amber-300 text-stroke-sm flex items-center gap-1.5">
+                    <Download className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    <span>
+                      Nuovo APK VELTRIX {updater.remoteVersion ? `v${updater.remoteVersion}` : 'pronto'}!
+                    </span>
+                  </p>
+                  <p className="text-[10.5px] font-bold text-sky-100 leading-snug mt-0.5">
+                    Scarica e installa il nuovo APK sopra quello attuale senza disinstallare: i tuoi dati restano salvati.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={updater.dismissBanner}
+                  className="text-sky-200/80 hover:text-white shrink-0"
+                  aria-label="Chiudi avviso aggiornamento APK"
+                >
+                  <X className="w-3.5 h-3.5 stroke-[2.6]" />
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={updater.updating}
+                  onClick={() => void updater.applyUpdate()}
+                  className="game-btn game-btn-green flex-1 py-1.5 rounded-xl font-display text-[11px] font-extrabold uppercase text-stroke-sm flex items-center justify-center gap-1 disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 stroke-[2.8]" />
+                  <span>{updater.updating ? 'Download...' : 'Scarica APK'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={updater.dismissBanner}
+                  className="game-btn game-btn-blue px-3 py-1.5 rounded-xl font-display text-[11px] font-extrabold uppercase text-stroke-sm"
+                >
+                  Dopo
+                </button>
+              </div>
+            </div>
+          )}
           {/* Incoming Private Lobby Invite Popups */}
           {screen !== 'playing' &&
             lobbyInvites.slice(0, 2).map((inv) => (
@@ -1642,7 +1676,7 @@ export default function App() {
           controlScale={controlScale}
           driveControl={driveControl}
           carCamScale={carCamScale}
-          carCamMode={carCamMode}
+          updater={updater}
           onQualityChange={(q) => {
             setQuality(q);
             localStorage.setItem('cc_quality', q);
@@ -1650,7 +1684,6 @@ export default function App() {
           onControlScaleChange={handleScaleChange}
           onDriveControlChange={handleDriveControlChange}
           onCarCamScaleChange={handleCarCamScaleChange}
-          onCarCamModeChange={handleCarCamModeChange}
           onOpenControlEditor={() => setShowControlEditor(true)}
           onBack={() => setScreen('home')}
         />
@@ -1696,8 +1729,8 @@ export default function App() {
           controlLayout={controlLayout}
           driveControl={driveControl}
           carCamScale={carCamScale}
-          carCamMode={carCamMode}
           initialSnapshot={matchInitialSnap}
+          matchSync={matchSync}
           subscribeSnapshot={subscribeMatchSnapshot}
           onMatchSceneReady={handleMatchSceneReady}
           onSkipIntro={handleSkipIntro}
@@ -1710,7 +1743,6 @@ export default function App() {
           onControlScaleChange={handleScaleChange}
           onDriveControlChange={handleDriveControlChange}
           onCarCamScaleChange={handleCarCamScaleChange}
-          onCarCamModeChange={handleCarCamModeChange}
           onOpenControlEditor={() => setShowControlEditor(true)}
           onSendInput={handleSendMatchInput}
           getNetworkRttMs={getNetworkRttMs}
@@ -1722,6 +1754,7 @@ export default function App() {
             if (room) mpRef.current?.send({ type: 'leave_room' });
             setTrainingConfig(null);
             setMatchInitialSnap(null);
+            setMatchSync(null);
             setScreen('home');
           }}
         />

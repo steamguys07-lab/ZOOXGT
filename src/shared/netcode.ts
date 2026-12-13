@@ -1,5 +1,5 @@
 /**
- * ZOOX netcode (CarChaos multiplayer)
+ * VELTRIX netcode (CarChaos multiplayer)
  * -----------------------------------------------------------------------------
  * Shared by server and client. Pure TypeScript, no DOM / Babylon / Node deps.
  *

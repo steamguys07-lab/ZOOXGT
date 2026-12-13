@@ -467,7 +467,7 @@ const CarStudio3DInner: React.FC<CarStudio3DProps> = ({
     if (!drv.modelLoaded) {
       const targetRig = carRig;
       const targetDrv = drv;
-      void targetDrv.readyPromise.then(async () => {
+      void targetDrv.readyPromise.then(() => {
         if (
           !alive ||
           token !== driverTokenRef.current ||
@@ -478,8 +478,6 @@ const CarStudio3DInner: React.FC<CarStudio3DProps> = ({
         ) {
           return;
         }
-        await scene.whenReadyAsync(true).catch(() => undefined);
-        if (!alive || scene.isDisposed || targetRig.disposed || targetDrv.disposed) return;
         targetDrv.root.setEnabled(true);
         targetRig.attachDriverRig(targetDrv, skin);
         scene.render();

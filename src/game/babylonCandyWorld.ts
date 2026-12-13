@@ -128,7 +128,7 @@ interface PickupVisual {
   root: TransformNode;
   spinner: TransformNode;
   ring: Mesh;
-  models: Record<CarPowerupKind, TransformNode>;
+  models: Partial<Record<CarPowerupKind, TransformNode>>;
 }
 
 interface ProjectileVisual {
@@ -787,221 +787,228 @@ export class BabylonCandyWorldBuilder {
     }
   }
 
-  private createPowerupModels(id: string, parent: TransformNode, scene: Scene): Record<CarPowerupKind, TransformNode> {
+  private createPowerupModel(
+    id: string,
+    kind: CarPowerupKind,
+    parent: TransformNode,
+    scene: Scene,
+  ): TransformNode {
     const bm = this.pickupBodyMats;
-    const makeGroup = (kind: CarPowerupKind) => {
-      const g = new TransformNode(`pu_${id}_${kind}`, scene);
-      g.parent = parent;
-      g.setEnabled(false);
-      return g;
-    };
+    const grp = new TransformNode(`pu_${id}_${kind}`, scene);
+    grp.parent = parent;
+    grp.setEnabled(false);
 
-    // 1. Homing Missile
-    const hm = makeGroup('homing_missile');
-    const hmTilt = new TransformNode(`pu_${id}_hm_t`, scene);
-    hmTilt.parent = hm;
-    hmTilt.rotation.x = -0.35;
-    const hmBody = MeshBuilder.CreateCylinder(`pu_${id}_hmb`, { height: 1.05, diameter: 0.36, tessellation: 10 }, scene);
-    hmBody.rotation.x = Math.PI / 2;
-    hmBody.material = bm.red;
-    hmBody.parent = hmTilt;
-    const hmNose = MeshBuilder.CreateCylinder(`pu_${id}_hmn`, { height: 0.48, diameterTop: 0.02, diameterBottom: 0.38, tessellation: 10 }, scene);
-    hmNose.rotation.x = Math.PI / 2;
-    hmNose.position.z = 0.74;
-    hmNose.material = bm.white;
-    hmNose.parent = hmTilt;
-    for (let fi = 0; fi < 4; fi++) {
-      const fin = MeshBuilder.CreateBox(`pu_${id}_hmf_${fi}`, { width: 0.06, height: 0.36, depth: 0.32 }, scene);
-      const ang = (fi * Math.PI) / 2;
-      fin.position.set(Math.sin(ang) * 0.2, Math.cos(ang) * 0.2, -0.36);
-      fin.rotation.z = -ang;
-      fin.material = bm.white;
-      fin.parent = hmTilt;
+    switch (kind) {
+      case 'homing_missile': {
+        const hmTilt = new TransformNode(`pu_${id}_hm_t`, scene);
+        hmTilt.parent = grp;
+        hmTilt.rotation.x = -0.35;
+        const hmBody = MeshBuilder.CreateCylinder(`pu_${id}_hmb`, { height: 1.05, diameter: 0.36, tessellation: 10 }, scene);
+        hmBody.rotation.x = Math.PI / 2;
+        hmBody.material = bm.red;
+        hmBody.parent = hmTilt;
+        const hmNose = MeshBuilder.CreateCylinder(`pu_${id}_hmn`, { height: 0.48, diameterTop: 0.02, diameterBottom: 0.38, tessellation: 10 }, scene);
+        hmNose.rotation.x = Math.PI / 2;
+        hmNose.position.z = 0.74;
+        hmNose.material = bm.white;
+        hmNose.parent = hmTilt;
+        for (let fi = 0; fi < 4; fi++) {
+          const fin = MeshBuilder.CreateBox(`pu_${id}_hmf_${fi}`, { width: 0.06, height: 0.36, depth: 0.32 }, scene);
+          const ang = (fi * Math.PI) / 2;
+          fin.position.set(Math.sin(ang) * 0.2, Math.cos(ang) * 0.2, -0.36);
+          fin.rotation.z = -ang;
+          fin.material = bm.white;
+          fin.parent = hmTilt;
+        }
+        break;
+      }
+      case 'bomb': {
+        const bmSphere = MeshBuilder.CreateSphere(`pu_${id}_bms`, { diameter: 0.96, segments: 12 }, scene);
+        bmSphere.material = bm.dark;
+        bmSphere.parent = grp;
+        const bmCap = MeshBuilder.CreateCylinder(`pu_${id}_bmc`, { height: 0.2, diameter: 0.34, tessellation: 10 }, scene);
+        bmCap.position.y = 0.46;
+        bmCap.material = bm.yellow;
+        bmCap.parent = grp;
+        const bmFuse = MeshBuilder.CreateCylinder(`pu_${id}_bmf`, { height: 0.34, diameter: 0.09, tessellation: 6 }, scene);
+        bmFuse.position.set(0.08, 0.64, 0);
+        bmFuse.rotation.z = -0.35;
+        bmFuse.material = bm.white;
+        bmFuse.parent = grp;
+        const bmSpark = MeshBuilder.CreateSphere(`pu_${id}_bmsp`, { diameter: 0.26, segments: 8 }, scene);
+        bmSpark.position.set(0.16, 0.8, 0);
+        bmSpark.material = bm.orange;
+        bmSpark.parent = grp;
+        break;
+      }
+      case 'lightning': {
+        const ltSegs = [
+          { y: 0.44, x: 0.14, rz: 0.45, h: 0.62 },
+          { y: 0.0, x: 0.0, rz: -0.58, h: 0.62 },
+          { y: -0.44, x: -0.14, rz: 0.45, h: 0.62 },
+        ];
+        ltSegs.forEach((sg, si) => {
+          const bar = MeshBuilder.CreateBox(`pu_${id}_lt_${si}`, { width: 0.24, height: sg.h, depth: 0.22 }, scene);
+          bar.position.set(sg.x, sg.y, 0);
+          bar.rotation.z = sg.rz;
+          bar.material = bm.yellow;
+          bar.parent = grp;
+        });
+        break;
+      }
+      case 'turbo': {
+        const tbTilt = new TransformNode(`pu_${id}_tb_t`, scene);
+        tbTilt.parent = grp;
+        tbTilt.rotation.z = 0.25;
+        for (const sx of [-0.22, 0.22]) {
+          const tank = MeshBuilder.CreateCylinder(`pu_${id}_tbt_${sx}`, { height: 0.92, diameter: 0.34, tessellation: 10 }, scene);
+          tank.position.x = sx;
+          tank.material = bm.cyan;
+          tank.parent = tbTilt;
+          const cap = MeshBuilder.CreateCylinder(`pu_${id}_tbc_${sx}`, { height: 0.22, diameterTop: 0.12, diameterBottom: 0.32, tessellation: 10 }, scene);
+          cap.position.set(sx, 0.56, 0);
+          cap.material = bm.white;
+          cap.parent = tbTilt;
+        }
+        break;
+      }
+      case 'shockwave': {
+        const swCore = MeshBuilder.CreateSphere(`pu_${id}_swc`, { diameter: 0.55, segments: 10 }, scene);
+        swCore.material = bm.cyan;
+        swCore.parent = grp;
+        const swRing1 = MeshBuilder.CreateTorus(`pu_${id}_swr1`, { diameter: 1.05, thickness: 0.12, tessellation: 16 }, scene);
+        swRing1.rotation.x = Math.PI / 3;
+        swRing1.material = bm.purple;
+        swRing1.parent = grp;
+        const swRing2 = MeshBuilder.CreateTorus(`pu_${id}_swr2`, { diameter: 1.05, thickness: 0.12, tessellation: 16 }, scene);
+        swRing2.rotation.y = Math.PI / 3;
+        swRing2.rotation.z = Math.PI / 4;
+        swRing2.material = bm.cyan;
+        swRing2.parent = grp;
+        break;
+      }
+      case 'wrench': {
+        const wrTilt = new TransformNode(`pu_${id}_wr_t`, scene);
+        wrTilt.parent = grp;
+        wrTilt.rotation.z = -0.5;
+        const wrHandle = MeshBuilder.CreateBox(`pu_${id}_wrh`, { width: 0.24, height: 1.05, depth: 0.16 }, scene);
+        wrHandle.position.y = -0.1;
+        wrHandle.material = bm.green;
+        wrHandle.parent = wrTilt;
+        const wrHead = MeshBuilder.CreateTorus(`pu_${id}_wro`, { diameter: 0.58, thickness: 0.16, tessellation: 12 }, scene);
+        wrHead.position.y = 0.52;
+        wrHead.material = bm.white;
+        wrHead.parent = wrTilt;
+        break;
+      }
+      case 'shield': {
+        const shMain = MeshBuilder.CreateCylinder(`pu_${id}_shm`, { height: 0.22, diameterTop: 1.05, diameterBottom: 0.35, tessellation: 6 }, scene);
+        shMain.rotation.x = Math.PI / 2;
+        shMain.scaling.set(0.95, 1.0, 1.15);
+        shMain.material = bm.teal;
+        shMain.parent = grp;
+        const shCore = MeshBuilder.CreateSphere(`pu_${id}_shc`, { diameter: 0.48, segments: 8 }, scene);
+        shCore.scaling.set(1, 1, 0.55);
+        shCore.material = bm.white;
+        shCore.parent = grp;
+        break;
+      }
+      case 'triple_missile': {
+        const tmTilt = new TransformNode(`pu_${id}_tm_t`, scene);
+        tmTilt.parent = grp;
+        tmTilt.rotation.x = -0.32;
+        [-0.32, 0, 0.32].forEach((ox, ri) => {
+          const sub = new TransformNode(`pu_${id}_tms_${ri}`, scene);
+          sub.position.set(ox, ri === 1 ? 0.14 : -0.05, 0);
+          sub.rotation.z = ox * -0.45;
+          sub.parent = tmTilt;
+          const tb = MeshBuilder.CreateCylinder(`pu_${id}_tmb_${ri}`, { height: 0.78, diameter: 0.24, tessellation: 8 }, scene);
+          tb.rotation.x = Math.PI / 2;
+          tb.material = bm.orange;
+          tb.parent = sub;
+          const tn = MeshBuilder.CreateCylinder(`pu_${id}_tmn_${ri}`, { height: 0.32, diameterTop: 0.02, diameterBottom: 0.25, tessellation: 8 }, scene);
+          tn.rotation.x = Math.PI / 2;
+          tn.position.z = 0.54;
+          tn.material = bm.white;
+          tn.parent = sub;
+        });
+        break;
+      }
+      case 'leader_missile': {
+        const lmTilt = new TransformNode(`pu_${id}_lm_t`, scene);
+        lmTilt.parent = grp;
+        lmTilt.rotation.x = -0.38;
+        const lmBody = MeshBuilder.CreateCylinder(`pu_${id}_lmb`, { height: 1.15, diameter: 0.44, tessellation: 10 }, scene);
+        lmBody.rotation.x = Math.PI / 2;
+        lmBody.material = bm.crimson;
+        lmBody.parent = lmTilt;
+        const lmNose = MeshBuilder.CreateCylinder(`pu_${id}_lmn`, { height: 0.52, diameterTop: 0.02, diameterBottom: 0.46, tessellation: 10 }, scene);
+        lmNose.rotation.x = Math.PI / 2;
+        lmNose.position.z = 0.82;
+        lmNose.material = bm.gold;
+        lmNose.parent = lmTilt;
+        const lmWing = MeshBuilder.CreateBox(`pu_${id}_lmw`, { width: 1.05, height: 0.08, depth: 0.44 }, scene);
+        lmWing.position.z = -0.25;
+        lmWing.material = bm.gold;
+        lmWing.parent = lmTilt;
+        const lmCrown = MeshBuilder.CreateTorus(`pu_${id}_lmc`, { diameter: 0.62, thickness: 0.1, tessellation: 14 }, scene);
+        lmCrown.position.z = 0.25;
+        lmCrown.material = bm.gold;
+        lmCrown.parent = lmTilt;
+        break;
+      }
+      case 'oil_slick': {
+        const olDisc = MeshBuilder.CreateCylinder(`pu_${id}_old`, { height: 0.12, diameter: 1.05, tessellation: 16 }, scene);
+        olDisc.position.y = -0.18;
+        olDisc.material = bm.slate;
+        olDisc.parent = grp;
+        const olSheen = MeshBuilder.CreateTorus(`pu_${id}_ols`, { diameter: 0.72, thickness: 0.09, tessellation: 16 }, scene);
+        olSheen.position.y = -0.1;
+        olSheen.material = bm.cyan;
+        olSheen.parent = grp;
+        const olDrop = MeshBuilder.CreateSphere(`pu_${id}_oldr`, { diameter: 0.44, segments: 10 }, scene);
+        olDrop.position.y = 0.3;
+        olDrop.scaling.set(0.88, 1.35, 0.88);
+        olDrop.material = bm.cyan;
+        olDrop.parent = grp;
+        break;
+      }
+      case 'mud_trap': {
+        const mdBase = MeshBuilder.CreateCylinder(`pu_${id}_mdb`, { height: 0.22, diameterTop: 0.88, diameterBottom: 1.15, tessellation: 14 }, scene);
+        mdBase.position.y = -0.14;
+        mdBase.material = bm.brown;
+        mdBase.parent = grp;
+        const mdRing = MeshBuilder.CreateTorus(`pu_${id}_mdr`, { diameter: 1.15, thickness: 0.1, tessellation: 16 }, scene);
+        mdRing.position.y = -0.22;
+        mdRing.material = bm.orange;
+        mdRing.parent = grp;
+        const mdBub1 = MeshBuilder.CreateSphere(`pu_${id}_mdb1`, { diameter: 0.34, segments: 8 }, scene);
+        mdBub1.position.set(-0.2, 0.12, 0.15);
+        mdBub1.material = bm.brown;
+        mdBub1.parent = grp;
+        const mdBub2 = MeshBuilder.CreateSphere(`pu_${id}_mdb2`, { diameter: 0.26, segments: 8 }, scene);
+        mdBub2.position.set(0.24, 0.24, -0.12);
+        mdBub2.material = bm.orange;
+        mdBub2.parent = grp;
+        break;
+      }
     }
 
-    // 2. Bomb
-    const bmGrp = makeGroup('bomb');
-    const bmSphere = MeshBuilder.CreateSphere(`pu_${id}_bms`, { diameter: 0.96, segments: 12 }, scene);
-    bmSphere.material = bm.dark;
-    bmSphere.parent = bmGrp;
-    const bmCap = MeshBuilder.CreateCylinder(`pu_${id}_bmc`, { height: 0.2, diameter: 0.34, tessellation: 10 }, scene);
-    bmCap.position.y = 0.46;
-    bmCap.material = bm.yellow;
-    bmCap.parent = bmGrp;
-    const bmFuse = MeshBuilder.CreateCylinder(`pu_${id}_bmf`, { height: 0.34, diameter: 0.09, tessellation: 6 }, scene);
-    bmFuse.position.set(0.08, 0.64, 0);
-    bmFuse.rotation.z = -0.35;
-    bmFuse.material = bm.white;
-    bmFuse.parent = bmGrp;
-    const bmSpark = MeshBuilder.CreateSphere(`pu_${id}_bmsp`, { diameter: 0.26, segments: 8 }, scene);
-    bmSpark.position.set(0.16, 0.8, 0);
-    bmSpark.material = bm.orange;
-    bmSpark.parent = bmGrp;
+    return grp;
+  }
 
-    // 3. Lightning
-    const ltGrp = makeGroup('lightning');
-    const ltSegs = [
-      { y: 0.44, x: 0.14, rz: 0.45, h: 0.62 },
-      { y: 0.0, x: 0.0, rz: -0.58, h: 0.62 },
-      { y: -0.44, x: -0.14, rz: 0.45, h: 0.62 },
-    ];
-    ltSegs.forEach((sg, si) => {
-      const bar = MeshBuilder.CreateBox(`pu_${id}_lt_${si}`, { width: 0.24, height: sg.h, depth: 0.22 }, scene);
-      bar.position.set(sg.x, sg.y, 0);
-      bar.rotation.z = sg.rz;
-      bar.material = bm.yellow;
-      bar.parent = ltGrp;
-    });
-
-    // 4. Turbo
-    const tbGrp = makeGroup('turbo');
-    const tbTilt = new TransformNode(`pu_${id}_tb_t`, scene);
-    tbTilt.parent = tbGrp;
-    tbTilt.rotation.z = 0.25;
-    for (const sx of [-0.22, 0.22]) {
-      const tank = MeshBuilder.CreateCylinder(`pu_${id}_tbt_${sx}`, { height: 0.92, diameter: 0.34, tessellation: 10 }, scene);
-      tank.position.x = sx;
-      tank.material = bm.cyan;
-      tank.parent = tbTilt;
-      const cap = MeshBuilder.CreateCylinder(`pu_${id}_tbc_${sx}`, { height: 0.22, diameterTop: 0.12, diameterBottom: 0.32, tessellation: 10 }, scene);
-      cap.position.set(sx, 0.56, 0);
-      cap.material = bm.white;
-      cap.parent = tbTilt;
+  private ensurePowerupModel(
+    id: string,
+    entry: PickupVisual,
+    kind: CarPowerupKind,
+    scene: Scene,
+  ): TransformNode {
+    let model = entry.models[kind];
+    if (!model) {
+      model = this.createPowerupModel(id, kind, entry.spinner, scene);
+      entry.models[kind] = model;
     }
-
-    // 5. Shockwave
-    const swGrp = makeGroup('shockwave');
-    const swCore = MeshBuilder.CreateSphere(`pu_${id}_swc`, { diameter: 0.55, segments: 10 }, scene);
-    swCore.material = bm.cyan;
-    swCore.parent = swGrp;
-    const swRing1 = MeshBuilder.CreateTorus(`pu_${id}_swr1`, { diameter: 1.05, thickness: 0.12, tessellation: 16 }, scene);
-    swRing1.rotation.x = Math.PI / 3;
-    swRing1.material = bm.purple;
-    swRing1.parent = swGrp;
-    const swRing2 = MeshBuilder.CreateTorus(`pu_${id}_swr2`, { diameter: 1.05, thickness: 0.12, tessellation: 16 }, scene);
-    swRing2.rotation.y = Math.PI / 3;
-    swRing2.rotation.z = Math.PI / 4;
-    swRing2.material = bm.cyan;
-    swRing2.parent = swGrp;
-
-    // 6. Wrench
-    const wrGrp = makeGroup('wrench');
-    const wrTilt = new TransformNode(`pu_${id}_wr_t`, scene);
-    wrTilt.parent = wrGrp;
-    wrTilt.rotation.z = -0.5;
-    const wrHandle = MeshBuilder.CreateBox(`pu_${id}_wrh`, { width: 0.24, height: 1.05, depth: 0.16 }, scene);
-    wrHandle.position.y = -0.1;
-    wrHandle.material = bm.green;
-    wrHandle.parent = wrTilt;
-    const wrHead = MeshBuilder.CreateTorus(`pu_${id}_wro`, { diameter: 0.58, thickness: 0.16, tessellation: 12 }, scene);
-    wrHead.position.y = 0.52;
-    wrHead.material = bm.white;
-    wrHead.parent = wrTilt;
-
-    // 7. Shield
-    const shGrp = makeGroup('shield');
-    const shMain = MeshBuilder.CreateCylinder(`pu_${id}_shm`, { height: 0.22, diameterTop: 1.05, diameterBottom: 0.35, tessellation: 6 }, scene);
-    shMain.rotation.x = Math.PI / 2;
-    shMain.scaling.set(0.95, 1.0, 1.15);
-    shMain.material = bm.teal;
-    shMain.parent = shGrp;
-    const shCore = MeshBuilder.CreateSphere(`pu_${id}_shc`, { diameter: 0.48, segments: 8 }, scene);
-    shCore.scaling.set(1, 1, 0.55);
-    shCore.material = bm.white;
-    shCore.parent = shGrp;
-
-    // 8. Triple Missile (3 Fanned Orange Rockets)
-    const tmGrp = makeGroup('triple_missile');
-    const tmTilt = new TransformNode(`pu_${id}_tm_t`, scene);
-    tmTilt.parent = tmGrp;
-    tmTilt.rotation.x = -0.32;
-    [-0.32, 0, 0.32].forEach((ox, ri) => {
-      const sub = new TransformNode(`pu_${id}_tms_${ri}`, scene);
-      sub.position.set(ox, ri === 1 ? 0.14 : -0.05, 0);
-      sub.rotation.z = ox * -0.45;
-      sub.parent = tmTilt;
-      const tb = MeshBuilder.CreateCylinder(`pu_${id}_tmb_${ri}`, { height: 0.78, diameter: 0.24, tessellation: 8 }, scene);
-      tb.rotation.x = Math.PI / 2;
-      tb.material = bm.orange;
-      tb.parent = sub;
-      const tn = MeshBuilder.CreateCylinder(`pu_${id}_tmn_${ri}`, { height: 0.32, diameterTop: 0.02, diameterBottom: 0.25, tessellation: 8 }, scene);
-      tn.rotation.x = Math.PI / 2;
-      tn.position.z = 0.54;
-      tn.material = bm.white;
-      tn.parent = sub;
-    });
-
-    // 9. Leader Missile (Heavy Winged Crimson/Gold Mega Rocket)
-    const lmGrp = makeGroup('leader_missile');
-    const lmTilt = new TransformNode(`pu_${id}_lm_t`, scene);
-    lmTilt.parent = lmGrp;
-    lmTilt.rotation.x = -0.38;
-    const lmBody = MeshBuilder.CreateCylinder(`pu_${id}_lmb`, { height: 1.15, diameter: 0.44, tessellation: 10 }, scene);
-    lmBody.rotation.x = Math.PI / 2;
-    lmBody.material = bm.crimson;
-    lmBody.parent = lmTilt;
-    const lmNose = MeshBuilder.CreateCylinder(`pu_${id}_lmn`, { height: 0.52, diameterTop: 0.02, diameterBottom: 0.46, tessellation: 10 }, scene);
-    lmNose.rotation.x = Math.PI / 2;
-    lmNose.position.z = 0.82;
-    lmNose.material = bm.gold;
-    lmNose.parent = lmTilt;
-    const lmWing = MeshBuilder.CreateBox(`pu_${id}_lmw`, { width: 1.05, height: 0.08, depth: 0.44 }, scene);
-    lmWing.position.z = -0.25;
-    lmWing.material = bm.gold;
-    lmWing.parent = lmTilt;
-    const lmCrown = MeshBuilder.CreateTorus(`pu_${id}_lmc`, { diameter: 0.62, thickness: 0.1, tessellation: 14 }, scene);
-    lmCrown.position.z = 0.25;
-    lmCrown.material = bm.gold;
-    lmCrown.parent = lmTilt;
-
-    // 10. Oil Slick (Dark Glossy Puddle + Cyan Sheen Orb)
-    const olGrp = makeGroup('oil_slick');
-    const olDisc = MeshBuilder.CreateCylinder(`pu_${id}_old`, { height: 0.12, diameter: 1.05, tessellation: 16 }, scene);
-    olDisc.position.y = -0.18;
-    olDisc.material = bm.slate;
-    olDisc.parent = olGrp;
-    const olSheen = MeshBuilder.CreateTorus(`pu_${id}_ols`, { diameter: 0.72, thickness: 0.09, tessellation: 16 }, scene);
-    olSheen.position.y = -0.1;
-    olSheen.material = bm.cyan;
-    olSheen.parent = olGrp;
-    const olDrop = MeshBuilder.CreateSphere(`pu_${id}_oldr`, { diameter: 0.44, segments: 10 }, scene);
-    olDrop.position.y = 0.3;
-    olDrop.scaling.set(0.88, 1.35, 0.88);
-    olDrop.material = bm.cyan;
-    olDrop.parent = olGrp;
-
-    // 11. Mud Trap (Brown Mud Mound + Bubbling Orbs + Capture Ring)
-    const mdGrp = makeGroup('mud_trap');
-    const mdBase = MeshBuilder.CreateCylinder(`pu_${id}_mdb`, { height: 0.22, diameterTop: 0.88, diameterBottom: 1.15, tessellation: 14 }, scene);
-    mdBase.position.y = -0.14;
-    mdBase.material = bm.brown;
-    mdBase.parent = mdGrp;
-    const mdRing = MeshBuilder.CreateTorus(`pu_${id}_mdr`, { diameter: 1.15, thickness: 0.1, tessellation: 16 }, scene);
-    mdRing.position.y = -0.22;
-    mdRing.material = bm.orange;
-    mdRing.parent = mdGrp;
-    const mdBub1 = MeshBuilder.CreateSphere(`pu_${id}_mdb1`, { diameter: 0.34, segments: 8 }, scene);
-    mdBub1.position.set(-0.2, 0.12, 0.15);
-    mdBub1.material = bm.brown;
-    mdBub1.parent = mdGrp;
-    const mdBub2 = MeshBuilder.CreateSphere(`pu_${id}_mdb2`, { diameter: 0.26, segments: 8 }, scene);
-    mdBub2.position.set(0.24, 0.24, -0.12);
-    mdBub2.material = bm.orange;
-    mdBub2.parent = mdGrp;
-
-    return {
-      homing_missile: hm,
-      triple_missile: tmGrp,
-      leader_missile: lmGrp,
-      bomb: bmGrp,
-      oil_slick: olGrp,
-      mud_trap: mdGrp,
-      lightning: ltGrp,
-      turbo: tbGrp,
-      shockwave: swGrp,
-      wrench: wrGrp,
-      shield: shGrp,
-    };
+    return model;
   }
 
   public async prebuildPowerupPoolAsync(
@@ -1010,22 +1017,32 @@ export class BabylonCandyWorldBuilder {
   ): Promise<void> {
     const scene = this.sceneRef;
     if (!scene || scene.isDisposed || !itemBoxes || itemBoxes.length === 0) return;
-    const checkpoint = createFrameBudget(10, () => Boolean(isCancelled?.() || scene.isDisposed));
-    for (const box of itemBoxes) {
-      if (isCancelled?.() || scene.isDisposed) return;
-      if (this.itemBoxPool.has(box.id)) continue;
-      const root = new TransformNode(`ibox_root_${box.id}`, scene);
-      const spinner = new TransformNode(`ibox_spin_${box.id}`, scene);
-      spinner.parent = root;
-      const ring = MeshBuilder.CreateTorus(
-        `ibox_ring_${box.id}`,
-        { diameter: 2.1, thickness: 0.1, tessellation: this.lowQualityMode ? 12 : 18 },
-        scene,
-      );
-      ring.parent = root;
-      const models = this.createPowerupModels(box.id, spinner, scene);
-      this.itemBoxPool.set(box.id, { root, spinner, ring, models });
-      if (await checkpoint()) return;
+    const checkpoint = createFrameBudget(35, () => Boolean(isCancelled?.() || scene.isDisposed));
+    const prevBlockDirty = scene.blockMaterialDirtyMechanism;
+    scene.blockMaterialDirtyMechanism = true;
+    try {
+      for (const box of itemBoxes) {
+        if (isCancelled?.() || scene.isDisposed) return;
+        if (this.itemBoxPool.has(box.id)) continue;
+        const root = new TransformNode(`ibox_root_${box.id}`, scene);
+        const spinner = new TransformNode(`ibox_spin_${box.id}`, scene);
+        spinner.parent = root;
+        const ring = MeshBuilder.CreateTorus(
+          `ibox_ring_${box.id}`,
+          { diameter: 2.1, thickness: 0.1, tessellation: this.lowQualityMode ? 12 : 18 },
+          scene,
+        );
+        ring.parent = root;
+        const entry: PickupVisual = { root, spinner, ring, models: {} };
+        const initialModel = this.ensurePowerupModel(box.id, entry, box.kind, scene);
+        initialModel.setEnabled(true);
+        const rMat = this.pickupRingMats[box.kind];
+        if (rMat) ring.material = rMat;
+        this.itemBoxPool.set(box.id, entry);
+        if (await checkpoint()) return;
+      }
+    } finally {
+      scene.blockMaterialDirtyMechanism = prevBlockDirty;
     }
   }
 
@@ -1319,18 +1336,20 @@ export class BabylonCandyWorldBuilder {
             scene,
           );
           ring.parent = root;
-          const models = this.createPowerupModels(box.id, spinner, scene);
-          entry = { root, spinner, ring, models };
+          entry = { root, spinner, ring, models: {} };
           this.itemBoxPool.set(box.id, entry);
         }
         entry.root.setEnabled(box.active);
         if (!box.active) continue;
 
-        for (let ki = 0; ki < POWERUP_KINDS.length; ki++) {
-          const k = POWERUP_KINDS[ki];
+        this.ensurePowerupModel(box.id, entry, box.kind, scene);
+        for (const key in entry.models) {
+          const k = key as CarPowerupKind;
+          const node = entry.models[k];
+          if (!node) continue;
           const shouldShow = k === box.kind;
-          if (entry.models[k].isEnabled() !== shouldShow) {
-            entry.models[k].setEnabled(shouldShow);
+          if (node.isEnabled() !== shouldShow) {
+            node.setEnabled(shouldShow);
           }
         }
         const rMat = this.pickupRingMats[box.kind];

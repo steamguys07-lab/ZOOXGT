@@ -259,18 +259,11 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
     const driverReady = initDriver.readyPromise;
     void Promise.race([
       Promise.all([driverReady.catch(() => undefined), scene.whenReadyAsync(true).catch(() => undefined)]),
-      new Promise<void>((res) => window.setTimeout(res, 4500)),
+      new Promise<void>((res) => window.setTimeout(res, 4000)),
     ]).then(async () => {
       if (disposed || scene.isDisposed) return;
-      const texDeadline = performance.now() + 1500;
-      while (
-        carRigRef.current?.driverRig &&
-        !areAnimalRigTexturesReady(carRigRef.current.driverRig) &&
-        performance.now() < texDeadline &&
-        !disposed &&
-        !scene.isDisposed
-      ) {
-        await new Promise<void>((res) => window.setTimeout(res, 40));
+      if (carRigRef.current?.driverRig && !areAnimalRigTexturesReady(carRigRef.current.driverRig)) {
+        await new Promise<void>((res) => window.setTimeout(res, 80));
       }
       if (disposed || scene.isDisposed) return;
       if (carRigRef.current && !carRigRef.current.disposed) {
@@ -471,20 +464,10 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
     });
     scene.render();
 
-    if (!drv.modelLoaded || !areAnimalRigTexturesReady(drv)) {
+    if (!drv.modelLoaded) {
       const targetRig = carRig;
       const targetDrv = drv;
-      void targetDrv.readyPromise.then(async () => {
-        const texDeadline = performance.now() + 1200;
-        while (
-          !areAnimalRigTexturesReady(targetDrv) &&
-          performance.now() < texDeadline &&
-          !cancelled &&
-          !targetDrv.disposed &&
-          !scene.isDisposed
-        ) {
-          await new Promise<void>((res) => window.setTimeout(res, 40));
-        }
+      void targetDrv.readyPromise.then(() => {
         if (
           cancelled ||
           token !== driverTokenRef.current ||

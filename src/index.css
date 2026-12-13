@@ -250,7 +250,7 @@
   animation: lootBoxShake 0.65s ease-in-out infinite;
 }
 
-@keyframes zooxLogoPop {
+@keyframes veltrixLogoPop {
   0% {
     opacity: 0;
     transform: scale(0.84) translateY(10px);
@@ -261,7 +261,7 @@
   }
 }
 
-@keyframes zooxStreakSlide {
+@keyframes veltrixStreakSlide {
   0% {
     transform: translateX(0);
     opacity: 0;
@@ -278,7 +278,7 @@
   }
 }
 
-@keyframes zooxShineSweep {
+@keyframes veltrixShineSweep {
   0% {
     left: -25%;
     opacity: 0;
@@ -292,7 +292,7 @@
   }
 }
 
-@keyframes zooxProgressFill {
+@keyframes veltrixProgressFill {
   0% {
     width: 18%;
   }
@@ -304,32 +304,32 @@
   }
 }
 
-.zoox-logo-pop {
-  animation: zooxLogoPop 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.veltrix-logo-pop {
+  animation: veltrixLogoPop 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.zoox-streak {
-  animation: zooxStreakSlide 0.85s linear infinite;
+.veltrix-streak {
+  animation: veltrixStreakSlide 0.85s linear infinite;
 }
 
-.zoox-streak-delay-1 {
+.veltrix-streak-delay-1 {
   animation-delay: 0.15s;
 }
 
-.zoox-streak-delay-2 {
+.veltrix-streak-delay-2 {
   animation-delay: 0.35s;
 }
 
-.zoox-streak-delay-3 {
+.veltrix-streak-delay-3 {
   animation-delay: 0.55s;
 }
 
-.zoox-shine-sweep {
-  animation: zooxShineSweep 1.1s ease-in-out infinite;
+.veltrix-shine-sweep {
+  animation: veltrixShineSweep 1.1s ease-in-out infinite;
 }
 
-.zoox-progress-fill {
-  animation: zooxProgressFill 0.55s ease-out forwards;
+.veltrix-progress-fill {
+  animation: veltrixProgressFill 0.55s ease-out forwards;
 }
 
 @keyframes notifySlideInRight {
@@ -347,7 +347,7 @@
   animation: notifySlideInRight 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes zooxRoadDash {
+@keyframes veltrixRoadDash {
   0% {
     transform: translate3d(0, 0, 0);
   }
@@ -356,7 +356,7 @@
   }
 }
 
-@keyframes zooxCarBounce {
+@keyframes veltrixCarBounce {
   0%, 100% {
     transform: translate3d(0, 0, 0) rotate(-0.6deg);
   }
@@ -365,7 +365,7 @@
   }
 }
 
-@keyframes zooxWheelSpin {
+@keyframes veltrixWheelSpin {
   0% {
     transform: rotate(0deg);
   }
@@ -374,7 +374,7 @@
   }
 }
 
-@keyframes zooxFlamePulse {
+@keyframes veltrixFlamePulse {
   0%, 100% {
     transform: scaleX(0.86) scaleY(0.92);
     opacity: 0.85;
@@ -385,7 +385,7 @@
   }
 }
 
-@keyframes zooxLoadBarSweep {
+@keyframes veltrixLoadBarSweep {
   0% {
     transform: translateX(-65%);
   }
@@ -394,38 +394,38 @@
   }
 }
 
-.zoox-road-dash {
-  animation: zooxRoadDash 0.42s linear infinite;
+.veltrix-road-dash {
+  animation: veltrixRoadDash 0.42s linear infinite;
 }
 
-.zoox-car-bounce {
-  animation: zooxCarBounce 0.34s ease-in-out infinite;
+.veltrix-car-bounce {
+  animation: veltrixCarBounce 0.34s ease-in-out infinite;
 }
 
-.zoox-wheel-spin {
+.veltrix-wheel-spin {
   transform-box: fill-box;
   transform-origin: center;
-  animation: zooxWheelSpin 0.28s linear infinite;
+  animation: veltrixWheelSpin 0.28s linear infinite;
 }
 
-.zoox-flame-pulse {
+.veltrix-flame-pulse {
   transform-box: fill-box;
   transform-origin: right center;
-  animation: zooxFlamePulse 0.16s ease-in-out infinite;
+  animation: veltrixFlamePulse 0.16s ease-in-out infinite;
 }
 
-.zoox-loadbar-sweep {
-  animation: zooxLoadBarSweep 1.25s ease-in-out infinite;
+.veltrix-loadbar-sweep {
+  animation: veltrixLoadBarSweep 1.25s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zoox-streak,
-  .zoox-shine-sweep,
-  .zoox-road-dash,
-  .zoox-car-bounce,
-  .zoox-wheel-spin,
-  .zoox-flame-pulse,
-  .zoox-loadbar-sweep {
+  .veltrix-streak,
+  .veltrix-shine-sweep,
+  .veltrix-road-dash,
+  .veltrix-car-bounce,
+  .veltrix-wheel-spin,
+  .veltrix-flame-pulse,
+  .veltrix-loadbar-sweep {
     animation: none !important;
   }
 }

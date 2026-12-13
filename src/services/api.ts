@@ -23,11 +23,18 @@ import {
 } from '../shared/types.ts';
 
 const TOKEN_KEY = 'chained_chaos_token';
-const SERVER_URL_KEY = 'zoox_server_url';
+const SERVER_URL_KEY = 'veltrix_server_url';
+const LEGACY_SERVER_URL_KEY = 'zoox_server_url';
 
 export function getConfiguredServerUrl(): string {
   try {
-    return (localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/$/, '');
+    return (
+      localStorage.getItem(SERVER_URL_KEY) ||
+      localStorage.getItem(LEGACY_SERVER_URL_KEY) ||
+      ''
+    )
+      .trim()
+      .replace(/\/$/, '');
   } catch {
     return '';
   }
@@ -36,8 +43,13 @@ export function getConfiguredServerUrl(): string {
 export function setConfiguredServerUrl(url: string): void {
   try {
     const clean = url.trim().replace(/\/$/, '');
-    if (clean) localStorage.setItem(SERVER_URL_KEY, clean);
-    else localStorage.removeItem(SERVER_URL_KEY);
+    if (clean) {
+      localStorage.setItem(SERVER_URL_KEY, clean);
+      localStorage.removeItem(LEGACY_SERVER_URL_KEY);
+    } else {
+      localStorage.removeItem(SERVER_URL_KEY);
+      localStorage.removeItem(LEGACY_SERVER_URL_KEY);
+    }
   } catch {
     // ignore
   }
@@ -72,6 +84,45 @@ function getWsUrl(): string {
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws`;
+}
+
+export interface AppVersionInfo {
+  appName: string;
+  packageId: string;
+  version: string;
+  buildId: string;
+  isDev?: boolean;
+  apkUrl?: string | null;
+  releaseNotes?: string;
+}
+
+export async function fetchAppVersion(): Promise<AppVersionInfo | null> {
+  const base = getHttpBase();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(`${base}/api/app-version`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<AppVersionInfo>;
+    if (!data || typeof data.version !== 'string') return null;
+    return {
+      appName: data.appName || 'VELTRIX',
+      packageId: data.packageId || 'com.VELTRIX.com',
+      version: data.version,
+      buildId: data.buildId || data.version,
+      isDev: Boolean(data.isDev),
+      apkUrl: typeof data.apkUrl === 'string' ? data.apkUrl : null,
+      releaseNotes: typeof data.releaseNotes === 'string' ? data.releaseNotes : '',
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export function getActiveServerInfo(): { url: string; label: string; isCustom: boolean } {
@@ -462,6 +513,7 @@ export interface SocketHandlers {
   onRoomLeft?: (reason?: string) => void;
   onConnectionIssue?: (reason: string) => void;
   onMatchStarted?: (snapshot: MatchSnapshot) => void;
+  onMatchSync?: (info: { waiting: boolean; readyCount: number; totalCount: number }) => void;
   onSnapshot?: (snapshot: MatchSnapshot) => void;
   onMatchRewards?: (data: { profile: PlayerProfile; won: boolean; xpEarned: number; coinsEarned: number }) => void;
   onFriendsState?: (state: FriendsStateSnapshot) => void;
@@ -827,6 +879,13 @@ export class MultiplayerClient {
               this.snapshotListeners.forEach((fn) => fn(msg.snapshot));
             }
             this.handlers.onMatchStarted?.(msg.snapshot);
+            break;
+          case 'match_sync':
+            this.handlers.onMatchSync?.({
+              waiting: Boolean(msg.waiting),
+              readyCount: Number(msg.readyCount) || 0,
+              totalCount: Math.max(1, Number(msg.totalCount) || 1),
+            });
             break;
           case 'snapshot':
             if (msg.snapshot?.carChaos) {

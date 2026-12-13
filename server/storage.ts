@@ -37,7 +37,6 @@ interface StoredUser extends PlayerProfile {
   createdAt: string;
   testCoins2000Granted?: boolean;
   defaultHyperionApplied?: boolean;
-  defaultBlackSpectraflameApplied?: boolean;
 }
 
 interface StoredFriendRequest {
@@ -202,9 +201,17 @@ export interface GuestRestorePayload {
 class StorageService {
   private db: DatabaseSchema = { users: {}, leaderboards: [], friends: {}, friendRequests: [] };
   private tokenIndex: Map<string, string> = new Map();
+  private dirEnsured = false;
+  private saveDirty = false;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveInFlight: Promise<void> | null = null;
 
   constructor() {
     this.load();
+    const onShutdown = () => this.flushSync();
+    process.once('SIGTERM', onShutdown);
+    process.once('SIGINT', onShutdown);
+    process.once('beforeExit', onShutdown);
   }
 
   private load(): void {
@@ -212,6 +219,7 @@ class StorageService {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
+      this.dirEnsured = true;
       if (fs.existsSync(DB_PATH)) {
         const raw = fs.readFileSync(DB_PATH, 'utf8');
         const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
@@ -242,22 +250,6 @@ class StorageService {
               u.defaultHyperionApplied = true;
               migrated = true;
             }
-            if (!u.defaultBlackSpectraflameApplied) {
-              if (
-                u.equippedCar.bodyColor.toUpperCase() === '#EF4444' &&
-                u.equippedCar.paintFinish === 'gloss' &&
-                u.equippedCar.decalId === 'stripes'
-              ) {
-                u.equippedCar = {
-                  ...u.equippedCar,
-                  bodyColor: DEFAULT_CAR_CONFIG.bodyColor,
-                  paintFinish: DEFAULT_CAR_CONFIG.paintFinish,
-                  decalId: DEFAULT_CAR_CONFIG.decalId,
-                };
-              }
-              u.defaultBlackSpectraflameApplied = true;
-              migrated = true;
-            }
             u.avatarColor = u.equippedSkin.bodyColor;
             if (!u.testCoins2000Granted) {
               if (typeof u.coins !== 'number' || u.coins < 2000) {
@@ -279,15 +271,58 @@ class StorageService {
   }
 
   private save(): void {
+    this.saveDirty = true;
+    if (this.saveTimer !== null) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushAsync();
+    }, 180);
+  }
+
+  private async flushAsync(): Promise<void> {
+    if (this.saveInFlight) return this.saveInFlight;
+    const run = async () => {
+      try {
+        while (this.saveDirty) {
+          this.saveDirty = false;
+          if (!this.dirEnsured) {
+            await fs.promises.mkdir(DATA_DIR, { recursive: true });
+            this.dirEnsured = true;
+          }
+          const payload = JSON.stringify(this.db);
+          const tmp = `${DB_PATH}.tmp`;
+          await fs.promises.writeFile(tmp, payload, 'utf8');
+          await fs.promises.rename(tmp, DB_PATH);
+        }
+      } catch (err) {
+        console.error('Failed to save DB:', err);
+      } finally {
+        this.saveInFlight = null;
+        if (this.saveDirty) {
+          void this.flushAsync();
+        }
+      }
+    };
+    this.saveInFlight = run();
+    return this.saveInFlight;
+  }
+
+  public flushSync(): void {
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (!this.saveDirty) return;
+    this.saveDirty = false;
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       const tmp = `${DB_PATH}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify(this.db), 'utf8');
       fs.renameSync(tmp, DB_PATH);
     } catch (err) {
-      console.error('Failed to save DB:', err);
+      console.error('Failed to flush DB:', err);
     }
   }
 

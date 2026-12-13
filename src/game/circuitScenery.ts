@@ -587,7 +587,7 @@ export async function buildCircuitSceneryAsync(
   // -------------------------------------------------- archi sponsor / bivio
   {
     const defs: { s: number; title: string; color: string }[] = [
-      { s: sFin - 260 + L, title: 'ZOOX RING', color: '#38BDF8' },
+      { s: sFin - 260 + L, title: 'VELTRIX RING', color: '#38BDF8' },
       { s: sFin + L * 0.12, title: 'TURBO CLIMB', color: '#F97316' },
       { s: S[CIRCUIT_ALT_SPLIT_MAIN_IDX].s - 85, title: 'SCORCIATOIA >>', color: '#F59E0B' },
       { s: sFin + L * 0.43, title: 'NITRO STRAIGHT', color: '#22C55E' },
@@ -725,7 +725,7 @@ export async function buildCircuitSceneryAsync(
   // ------------------------------------------------------- cartelloni
   {
     const titles: [string, string][] = [
-      ['ZOOX', '#38BDF8'],
+      ['VELTRIX', '#38BDF8'],
       ['TURBO', '#F97316'],
       ['NITRO', '#22C55E'],
       ['SPEED', '#EF4444'],

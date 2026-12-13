@@ -1,15 +1,30 @@
-# ZOOX — Esportazione Android (APK), iOS (Xcode) e Server Multiplayer Online
+# VELTRIX — Esportazione Android (APK), iOS (Xcode), Aggiornamenti & Server Multiplayer
 
 ## 1. Architettura Tecnica
 
-ZOOX utilizza una **architettura unificata TypeScript + Babylon.js + WebSocket Server-Authoritative**:
+VELTRIX (`com.VELTRIX.com`) utilizza una **architettura unificata TypeScript + Babylon.js + WebSocket Server-Authoritative**:
 - **Motore 3D & Rendering**: Babylon.js con materiali PBR, luci dinamiche, piste 3D, veicoli personalizzabili e 3 preset grafici (`Basso`, `Medio`, `Alto`) ottimizzati per 60 FPS su dispositivi Android moderni.
 - **Multiplayer Online Reale**: WebSocket (`/ws`) su Express (`server.ts`) con stanze pubbliche/private, codici stanza, lista amici con stato online/offline in tempo reale, inviti diretti nelle lobby private, client-side prediction + server reconciliation + entity interpolation.
 - **Persistenza Account, Amici & Classifiche**: API REST + storage persistente server-side (`data/chained-chaos-db.json`).
 
 ---
 
-## 2. Esportazione su Android Studio e Generazione File `.apk`
+## 2. Aggiornare l'App Senza Disinstallare la Versione Precedente
+
+### A. App Installata via Browser (PWA su Android / iOS)
+- La PWA VELTRIX mantiene lo stesso identificatore manifest (`id: '/'`), quindi i nuovi aggiornamenti sostituiscono automaticamente il gioco già installato sulla schermata Home **senza doverlo disinstallare** e conservando tutti i progressi, monete e auto.
+- In-app: apri **Impostazioni > Aggiornamenti App** e tocca **Controlla Aggiornamenti** o **Aggiorna Ora**, oppure tocca il banner di aggiornamento quando compare nella Home.
+
+### B. APK Android (Capacitor — `com.VELTRIX.com`)
+Per aggiornare un APK già installato sul telefono toccando semplicemente il nuovo `.apk` (**Aggiorna** invece di disinstallare prima):
+1. Mantieni sempre `appId: 'com.VELTRIX.com'` in `capacitor.config.ts`. *(Nota: il passaggio da un vecchio ID `com.zoox.game` a `com.VELTRIX.com` cambia il pacchetto Android una prima volta; da `com.VELTRIX.com` in poi tutti gli aggiornamenti si installano sopra l'app esistente).*
+2. Prima di ogni nuova release, incrementa `"version"` in `package.json` (es. `"1.1.0"` -> `"1.2.0"`): lo script `npm run cap:sync` aggiorna automaticamente `versionCode` e `versionName` in `android/app/build.gradle`.
+3. Firma sempre l'APK con lo **stesso keystore** (lo stesso debug keystore dello stesso PC o lo stesso `.jks` di release): Android consente l'aggiornamento diretto senza disinstallazione solo quando `applicationId` e certificato di firma coincidono e `versionCode` è maggiore.
+4. Opzionale: imposta la variabile d'ambiente `APK_DOWNLOAD_URL` sul server per consentire ai giocatori di scaricare l'APK aggiornato direttamente da **Impostazioni > Aggiornamenti App**.
+
+---
+
+## 3. Esportazione su Android Studio e Generazione File `.apk`
 
 L'ambiente web cloud non include Android SDK/Gradle nativo, quindi la compilazione finale del file `.apk` / `.aab` si esegue in locale su Android Studio tramite **Capacitor** (già preconfigurato in `capacitor.config.ts`).
 
@@ -25,8 +40,7 @@ L'ambiente web cloud non include Android SDK/Gradle nativo, quindi la compilazio
 3. **Imposta l'URL del server multiplayer online** per i dispositivi mobili:
    - Quando l'app gira dentro un APK nativo, imposta `VITE_SERVER_URL=https://tuo-server-online.example.com` (ad esempio l'URL pubblico Cloud Run / Render / Railway su cui hai avviato `npm run build && npm start`) prima di compilare il frontend:
      ```bash
-     VITE_SERVER_URL=https://tuo-server-online.example.com npm run build
-     npx cap sync android
+     VITE_SERVER_URL=https://tuo-server-online.example.com npm run cap:sync
      ```
    - In alternativa, sull'APK puoi anche inserire o aggiornare l'URL HTTPS in **Impostazioni > Server Online (APK)**.
 4. **Apri Android Studio e compila l'APK**:
@@ -35,7 +49,7 @@ L'ambiente web cloud non include Android SDK/Gradle nativo, quindi la compilazio
    ```
    - In Android Studio: **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
    - Il file installabile sarà generato in `android/app/build/outputs/apk/debug/app-debug.apk` (oppure `release/app-release.apk` con firma Play Store).
-   - Consigliato in `AndroidManifest.xml`: `android:screenOrientation="sensorLandscape"` per bloccare l'orientamento orizzontale da gioco arcade mobile.
+   - `npm run cap:sync` configura automaticamente `android:screenOrientation="sensorLandscape"`, `com.VELTRIX.com`, `VELTRIX` e la modalità fullscreen immersiva.
 
 ### Risoluzione errore `SocketTimeoutException: Read timed out` su Gradle
 Se Android Studio va in timeout scaricando `gradle-9.8.2-all.zip`:
@@ -52,7 +66,7 @@ Se Android Studio va in timeout scaricando `gradle-9.8.2-all.zip`:
 
 ---
 
-## 3. Predisposizione per iOS (Xcode / App Store)
+## 4. Predisposizione per iOS (Xcode / App Store)
 
 Su macOS con Xcode installato:
 ```bash
@@ -65,15 +79,15 @@ In Xcode imposta **Supported Interface Orientations** su *Landscape Left / Lands
 
 ---
 
-## 4. Installazione Diretta su Smartphone senza PC (PWA)
+## 5. Installazione Diretta su Smartphone senza PC (PWA)
 
-Puoi installare **Chained Chaos** direttamente dal browser del telefono (Chrome su Android o Safari su iOS):
+Puoi installare **VELTRIX** direttamente dal browser del telefono (Chrome su Android o Safari su iOS):
 - Su **Android Chrome**: tocca il pulsante **Installa App** nel menu principale (oppure Menu Chrome > *Installa app*).
 - Su **iOS Safari**: tocca **Condividi > Aggiungi alla schermata Home**.
 
 ---
 
-## 5. Infrastruttura Server, Limiti e Costi (Piani Gratuiti)
+## 6. Infrastruttura Server, Limiti e Costi (Piani Gratuiti)
 
 Il server Node.js (`server.ts`) gestisce HTTP + WebSocket su una singola porta (`3000`).
 

@@ -1,20 +1,23 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Coins,
+  Download,
   Eye,
   Gamepad2,
   Globe,
   Monitor,
   Move,
+  RefreshCw,
   Trophy,
   Users,
   Volume2,
 } from 'lucide-react';
 import { soundEngine } from '../game/audio.ts';
+import type { AppUpdaterState } from '../hooks/useAppUpdater.ts';
 import { api, getConfiguredServerUrl, setConfiguredServerUrl } from '../services/api.ts';
 import {
-  CarCameraMode,
   DriveControlStyle,
   getAnimalDef,
   GraphicsQuality,
@@ -365,12 +368,11 @@ export const SettingsScreen: React.FC<{
   controlScale: number;
   driveControl: DriveControlStyle;
   carCamScale: number;
-  carCamMode: CarCameraMode;
+  updater?: AppUpdaterState;
   onQualityChange: (q: GraphicsQuality) => void;
   onControlScaleChange: (s: number) => void;
   onDriveControlChange: (d: DriveControlStyle) => void;
   onCarCamScaleChange: (s: number) => void;
-  onCarCamModeChange: (m: CarCameraMode) => void;
   onOpenControlEditor: () => void;
   onBack: () => void;
 }> = ({
@@ -378,12 +380,11 @@ export const SettingsScreen: React.FC<{
   controlScale,
   driveControl,
   carCamScale,
-  carCamMode,
+  updater,
   onQualityChange,
   onControlScaleChange,
   onDriveControlChange,
   onCarCamScaleChange,
-  onCarCamModeChange,
   onOpenControlEditor,
   onBack,
 }) => {
@@ -539,23 +540,23 @@ export const SettingsScreen: React.FC<{
                     Visuale Macchina (Gameplay)
                   </span>
                   <span className="font-mono-num text-amber-300">
-                    {carCamMode === 'hood' ? 'Cofano' : `${Math.round(carCamScale * 100)}%`}
+                    {Math.round(carCamScale * 100)}%
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0.65}
+                  min={0.8}
                   max={1.4}
                   step={0.01}
                   value={carCamScale}
                   onChange={(e) => onCarCamScaleChange(Number(e.target.value))}
                   className="w-full accent-sky-400"
                 />
-                <div className="grid grid-cols-4 gap-1.5 mt-2 compact-h:mt-1">
+                <div className="grid grid-cols-3 gap-1.5 mt-2 compact-h:mt-1">
                   {(
                     [
-                      [0.65, 'Vicina'],
-                      [0.8, 'Normale'],
+                      [0.8, 'Vicina'],
+                      [1.0, 'Normale'],
                       [1.28, 'Ampia'],
                     ] as [number, string][]
                   ).map(([val, lbl]) => (
@@ -564,7 +565,7 @@ export const SettingsScreen: React.FC<{
                       type="button"
                       onClick={() => onCarCamScaleChange(val)}
                       className={`game-btn py-1.5 compact-h:py-1 rounded-lg font-display text-[11px] compact-h:text-[10px] font-extrabold text-stroke-sm ${
-                        carCamMode === 'chase' && Math.abs(carCamScale - val) <= 0.04
+                        Math.abs(carCamScale - val) <= 0.04
                           ? 'game-btn-yellow'
                           : 'bg-[#06133A]/85 text-white'
                       }`}
@@ -572,17 +573,6 @@ export const SettingsScreen: React.FC<{
                       {lbl}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={() => onCarCamModeChange('hood')}
-                    className={`game-btn py-1.5 compact-h:py-1 rounded-lg font-display text-[11px] compact-h:text-[10px] font-extrabold text-stroke-sm ${
-                      carCamMode === 'hood'
-                        ? 'game-btn-yellow'
-                        : 'bg-[#06133A]/85 text-white'
-                    }`}
-                  >
-                    Cofano
-                  </button>
                 </div>
               </div>
             </div>
@@ -672,6 +662,67 @@ export const SettingsScreen: React.FC<{
             </div>
           </section>
 
+          {updater && (
+            <section className="game-panel rounded-2xl overflow-hidden flex flex-col">
+              <div className="game-panel-header py-2 compact-h:py-1.5 px-4 flex items-center justify-center gap-2">
+                <Download className="w-4 h-4 text-cyan-300 shrink-0" />
+                <h2 className="font-display text-base compact-h:text-sm font-extrabold uppercase tracking-wide text-stroke-sm">
+                  Aggiornamento APK
+                </h2>
+              </div>
+
+              <div className="p-3.5 sm:p-4 compact-h:p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+                  <span className="text-sky-100">
+                    Versione: <span className="font-mono-num text-amber-300">v{updater.currentVersion}</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-cyan-200 bg-[#06133A]/85 border border-sky-400/40 px-2 py-0.5 rounded-md">
+                    {updater.packageId}
+                  </span>
+                </div>
+
+                <p className="text-[11px] font-bold text-sky-100/85 leading-snug">
+                  L&apos;aggiornamento avviene solo tramite APK: installa il nuovo file .apk direttamente sopra quello attuale senza disinstallare per mantenere progressi, auto e monete.
+                </p>
+
+                {updater.statusMessage && (
+                  <p className="text-[11px] font-extrabold text-emerald-300 flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>{updater.statusMessage}</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={updater.checking || updater.updating}
+                    onClick={() => void updater.checkForUpdates(true)}
+                    className="game-btn game-btn-blue flex-1 min-w-[140px] py-2 compact-h:py-1.5 px-3 rounded-xl font-display text-xs font-extrabold uppercase text-stroke-sm flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${updater.checking ? 'animate-spin' : ''}`} />
+                    <span>{updater.checking ? 'Controllo...' : 'Controlla APK'}</span>
+                  </button>
+
+                  {updater.apkUrl && (
+                    <button
+                      type="button"
+                      disabled={updater.updating}
+                      onClick={() => void updater.applyUpdate()}
+                      className="game-btn game-btn-green flex-1 min-w-[140px] py-2 compact-h:py-1.5 px-3 rounded-xl font-display text-xs font-extrabold uppercase text-stroke-sm flex items-center justify-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {updater.updating
+                          ? 'Download...'
+                          : `Scarica APK${updater.remoteVersion ? ` v${updater.remoteVersion}` : ''}`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
           {(isCapacitorNative || Boolean(serverUrl)) && (
             <section className="game-panel rounded-2xl overflow-hidden flex flex-col">
               <div className="game-panel-header py-2 compact-h:py-1.5 px-4 flex items-center justify-center gap-2">
@@ -683,7 +734,7 @@ export const SettingsScreen: React.FC<{
 
               <div className="p-3.5 sm:p-4 compact-h:p-3 space-y-2.5">
                 <p className="text-[11px] font-bold text-sky-100/85">
-                  Inserisci l&apos;URL HTTPS del server ZOOX (es. Cloud Run, Render o Railway) per giocare online dall&apos;APK.
+                  Inserisci l&apos;URL HTTPS del server VELTRIX (es. Cloud Run, Render o Railway) per giocare online dall&apos;APK.
                 </p>
                 <div className="flex gap-2">
                   <input

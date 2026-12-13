@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { MultiplayerManager } from './server/multiplayer.ts';
@@ -35,6 +36,43 @@ async function bootstrap() {
   app.head('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).end();
+  });
+
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    let version = '1.1.0';
+    let buildId = 'dev';
+    let isDev = process.env.NODE_ENV !== 'production';
+    try {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'),
+      ) as { version?: string };
+      if (pkg.version) version = pkg.version;
+    } catch {
+      // ignore
+    }
+    try {
+      const versionFile = path.resolve(process.cwd(), 'dist', 'version.json');
+      if (!isDev && fs.existsSync(versionFile)) {
+        const meta = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as {
+          version?: string;
+          buildId?: string;
+        };
+        if (meta.version) version = meta.version;
+        if (meta.buildId) buildId = meta.buildId;
+      }
+    } catch {
+      // ignore
+    }
+    res.json({
+      appName: 'VELTRIX',
+      packageId: 'com.VELTRIX.com',
+      version,
+      buildId,
+      isDev,
+      apkUrl: (process.env.APK_DOWNLOAD_URL || '').trim() || null,
+      releaseNotes: (process.env.APP_RELEASE_NOTES || '').trim() || '',
+    });
   });
 
   // Auth & Profile REST API
@@ -211,7 +249,7 @@ async function bootstrap() {
     if (validTime && (isTimeTrial || isCarChaos)) {
       storage.addLeaderboardEntry({
         worldId: resolvedWorldId,
-        mode: isCarChaos ? 'ZOOX Solo' : mode === 'solo_no_bots' ? 'Solo Senza Bot' : 'Gara a Tempo',
+        mode: isCarChaos ? 'VELTRIX Solo' : mode === 'solo_no_bots' ? 'Solo Senza Bot' : 'Gara a Tempo',
         teamName: isCarChaos ? 'Gran Premio' : 'Solo Speedrun',
         playerNames: [user.username],
         timeMs: validTime,
@@ -384,7 +422,7 @@ async function bootstrap() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`ZOOX server running on http://0.0.0.0:${PORT}`);
+    console.log(`VELTRIX server running on http://0.0.0.0:${PORT}`);
 
     const keepAliveBase = (
       process.env.KEEPALIVE_URL ||

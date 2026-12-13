@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Biohazard,
@@ -36,7 +36,6 @@ import { resolveWorldDef } from '../shared/levels.ts';
 import {
   BotDifficulty,
   CAR_POWERUP_META,
-  CarCameraMode,
   CarChaosKnockoutIntervalSec,
   CarChaosRaceFormat,
   CarConfig,
@@ -75,8 +74,8 @@ interface GameViewProps {
   controlLayout: ControlLayout;
   driveControl: DriveControlStyle;
   carCamScale: number;
-  carCamMode: CarCameraMode;
   initialSnapshot?: MatchSnapshot | null;
+  matchSync?: { waiting: boolean; readyCount: number; totalCount: number } | null;
   subscribeSnapshot?: (cb: (snap: MatchSnapshot) => void) => () => void;
   onMatchSceneReady?: () => void;
   onSkipIntro?: () => void;
@@ -86,7 +85,6 @@ interface GameViewProps {
   onControlScaleChange: (s: number) => void;
   onDriveControlChange: (d: DriveControlStyle) => void;
   onCarCamScaleChange: (s: number) => void;
-  onCarCamModeChange: (m: CarCameraMode) => void;
   onOpenControlEditor: () => void;
   onSendInput?: (inp: PlayerInput) => void;
   getNetworkRttMs?: () => number;
@@ -95,10 +93,9 @@ interface GameViewProps {
   onExitToMenu: () => void;
 }
 
-function formatCarZoomLabel(scale: number, mode: CarCameraMode): string {
-  if (mode === 'hood') return 'Cofano';
-  if (Math.abs(scale - 0.65) <= 0.04) return 'Vicina';
-  if (Math.abs(scale - 0.8) <= 0.04) return 'Normale';
+function formatCarZoomLabel(scale: number): string {
+  if (Math.abs(scale - 0.8) <= 0.04) return 'Vicina';
+  if (Math.abs(scale - 1.0) <= 0.04) return 'Normale';
   if (Math.abs(scale - 1.28) <= 0.04) return 'Ampia';
   return `${Math.round(scale * 100)}%`;
 }
@@ -134,8 +131,8 @@ export const GameView: React.FC<GameViewProps> = ({
   controlLayout,
   driveControl,
   carCamScale,
-  carCamMode,
   initialSnapshot,
+  matchSync,
   subscribeSnapshot,
   onMatchSceneReady,
   onSkipIntro,
@@ -145,7 +142,6 @@ export const GameView: React.FC<GameViewProps> = ({
   onControlScaleChange,
   onDriveControlChange,
   onCarCamScaleChange,
-  onCarCamModeChange,
   onOpenControlEditor,
   onSendInput,
   getNetworkRttMs,
@@ -157,8 +153,6 @@ export const GameView: React.FC<GameViewProps> = ({
   const engineRef = useRef<GameEngine | null>(null);
   const carCamScaleRef = useRef(carCamScale);
   carCamScaleRef.current = carCamScale;
-  const carCamModeRef = useRef(carCamMode);
-  carCamModeRef.current = carCamMode;
   const [sceneReady, setSceneReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(8);
   const [hudSnap, setHudSnap] = useState<MatchSnapshot | null>(initialSnapshot || null);
@@ -230,7 +224,8 @@ export const GameView: React.FC<GameViewProps> = ({
 
     const engine = new GameEngine(container, quality, {
       onLoadProgress: (pct) => {
-        setLoadProgress(pct);
+        const rounded = Math.max(0, Math.min(100, Math.round(pct)));
+        setLoadProgress((prev) => (prev === rounded ? prev : rounded));
       },
       onSceneReady: () => {
         setLoadProgress(100);
@@ -282,7 +277,6 @@ export const GameView: React.FC<GameViewProps> = ({
     });
     engineRef.current = engine;
     engine.setCarCameraScale(carCamScaleRef.current);
-    engine.setCarCameraMode(carCamModeRef.current);
 
     let unsubscribe: (() => void) | undefined;
     if (isLocalMode) {
@@ -336,6 +330,10 @@ export const GameView: React.FC<GameViewProps> = ({
     getNetworkRttMs,
   ]);
 
+  const handleLoadingStageReady = useCallback(() => {
+    engineRef.current?.notifyLoadingStageReady();
+  }, []);
+
   useEffect(() => {
     engineRef.current?.applyQualitySettings(quality);
   }, [quality]);
@@ -343,10 +341,6 @@ export const GameView: React.FC<GameViewProps> = ({
   useEffect(() => {
     engineRef.current?.setCarCameraScale(carCamScale);
   }, [carCamScale]);
-
-  useEffect(() => {
-    engineRef.current?.setCarCameraMode(carCamMode);
-  }, [carCamMode]);
 
   useEffect(() => {
     if (isLocalMode || !getNetworkRttMs) {
@@ -560,15 +554,16 @@ export const GameView: React.FC<GameViewProps> = ({
   const isWaitingSync =
     !isLocalMode &&
     sceneReady &&
-    Boolean(cc) &&
-    isIntro &&
-    (cc?.introElapsedMs ?? 0) <= 0;
+    (matchSync
+      ? matchSync.waiting
+      : (Boolean(cc) && isIntro && (cc?.introElapsedMs ?? 0) <= 0) ||
+        (!cc && (hudSnap?.elapsedMs ?? 0) <= 0));
 
   useEffect(() => {
     if (!isWaitingSync || !onMatchSceneReady) return;
     const id = window.setInterval(() => {
       onMatchSceneReady();
-    }, 1500);
+    }, 500);
     return () => window.clearInterval(id);
   }, [isWaitingSync, onMatchSceneReady]);
 
@@ -577,15 +572,20 @@ export const GameView: React.FC<GameViewProps> = ({
       {/* Isolated WebGL mount container */}
       <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Pre-intro Animated Equipped Car Loading Screen */}
+      {/* Calm VELTRIX Loading & Multiplayer Sync Screen */}
       <RaceLoadingScreen
         visible={!sceneReady || isWaitingSync}
         carConfig={carConfig}
         skin={skin}
         quality={quality}
         externalProgress={sceneReady ? 100 : loadProgress}
-        statusLabel={isWaitingSync ? 'Sincronizzazione piloti...' : 'Caricamento'}
-        onStageReady={() => engineRef.current?.notifyLoadingStageReady()}
+        statusLabel={isWaitingSync ? 'Sincronizzazione piloti...' : 'Caricamento circuito...'}
+        syncDetail={
+          isWaitingSync && matchSync
+            ? `${matchSync.readyCount}/${matchSync.totalCount} piloti pronti`
+            : null
+        }
+        onStageReady={handleLoadingStageReady}
         onCancel={onExitToMenu}
       />
 
@@ -815,20 +815,14 @@ export const GameView: React.FC<GameViewProps> = ({
                 type="button"
                 onClick={() => {
                   const res = engineRef.current?.cycleCarCameraZoom();
-                  if (res) {
-                    if (res.mode === 'hood') {
-                      onCarCamModeChange('hood');
-                    } else {
-                      onCarCamScaleChange(res.scale);
-                    }
-                  }
+                  if (res) onCarCamScaleChange(res.scale);
                 }}
                 className="game-btn game-btn-blue px-2 h-7 sm:h-8 rounded-lg font-display text-[10px] sm:text-xs font-extrabold uppercase text-stroke-sm flex items-center gap-1"
                 aria-label="Cambia visuale telecamera"
-                title="Cambia visuale auto (Vicina, Normale, Ampia, Cofano)"
+                title="Aumenta o cambia distanza visuale auto"
               >
                 <Eye className="w-3 h-3 stroke-[2.6]" />
-                <span>{formatCarZoomLabel(carCamScale, carCamMode)}</span>
+                <span>{formatCarZoomLabel(carCamScale)}</span>
               </button>
 
               <button
@@ -1489,23 +1483,23 @@ export const GameView: React.FC<GameViewProps> = ({
                     Visuale Macchina
                   </span>
                   <span className="font-mono-num text-amber-300">
-                    {carCamMode === 'hood' ? 'Cofano' : `${Math.round(carCamScale * 100)}%`}
+                    {Math.round(carCamScale * 100)}%
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0.65}
+                  min={0.8}
                   max={1.4}
                   step={0.01}
                   value={carCamScale}
                   onChange={(e) => onCarCamScaleChange(Number(e.target.value))}
                   className="w-full accent-sky-400"
                 />
-                <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+                <div className="grid grid-cols-3 gap-1.5 mt-1.5">
                   {(
                     [
-                      [0.65, 'Vicina'],
-                      [0.8, 'Normale'],
+                      [0.8, 'Vicina'],
+                      [1.0, 'Normale'],
                       [1.28, 'Ampia'],
                     ] as [number, string][]
                   ).map(([val, lbl]) => (
@@ -1514,7 +1508,7 @@ export const GameView: React.FC<GameViewProps> = ({
                       type="button"
                       onClick={() => onCarCamScaleChange(val)}
                       className={`game-btn py-1 rounded-lg font-display text-[10px] font-extrabold text-stroke-sm ${
-                        carCamMode === 'chase' && Math.abs(carCamScale - val) <= 0.04
+                        Math.abs(carCamScale - val) <= 0.04
                           ? 'game-btn-yellow'
                           : 'bg-[#07153D]/85 text-white'
                       }`}
@@ -1522,17 +1516,6 @@ export const GameView: React.FC<GameViewProps> = ({
                       {lbl}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={() => onCarCamModeChange('hood')}
-                    className={`game-btn py-1 rounded-lg font-display text-[10px] font-extrabold text-stroke-sm ${
-                      carCamMode === 'hood'
-                        ? 'game-btn-yellow'
-                        : 'bg-[#07153D]/85 text-white'
-                    }`}
-                  >
-                    Cofano
-                  </button>
                 </div>
               </div>
 

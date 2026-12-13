@@ -1,23 +1,40 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
-import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import fs from 'node:fs';
+import path from 'node:path';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+function readPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version || '1.1.0';
+  } catch {
+    return '1.1.0';
+  }
+}
 
 export default defineConfig(() => {
+  const appVersion = readPackageVersion();
+  const buildId = `${appVersion}-${Date.now().toString(36)}`;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['zoox-icon.png', 'apple-touch-icon.png'],
+        includeAssets: ['veltrix-icon.png', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'ZOOX',
-          short_name: 'ZOOX',
-          description: 'ZOOX: gioco arcade di corse 3D multiplayer ad alta velocità.',
+          name: 'VELTRIX',
+          short_name: 'VELTRIX',
+          description: 'VELTRIX: gioco arcade di corse 3D multiplayer ad alta velocità.',
           theme_color: '#081A52',
           background_color: '#081A52',
           display: 'fullscreen',
@@ -47,6 +64,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/models/],
           maximumFileSizeToCacheInBytes: 25 * 1024 * 1024,
@@ -69,12 +87,11 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
+          type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into dist/ and writes dist/version.json for in-place update checks.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -86,7 +103,23 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify(
+                {
+                  appName: 'VELTRIX',
+                  packageId: 'com.VELTRIX.com',
+                  version: appVersion,
+                  buildId,
+                  builtAt: new Date().toISOString(),
+                },
+                null,
+                2,
+              ),
+            );
           }
         },
       },

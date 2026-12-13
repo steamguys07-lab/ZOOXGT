@@ -30,7 +30,7 @@ export const CIRCUIT_TRACK_META: Record<CircuitTrackId, CircuitTrackMeta> = {
   },
   ring: {
     id: 'ring',
-    name: 'Zoox Ring',
+    name: 'VELTRIX Ring',
     subtitle: 'Lago alpino, villaggio, chicane & tornanti',
     gradient: 'linear-gradient(135deg, #06B6D4 0%, #0F766E 100%)',
     accentColor: '#22D3EE',

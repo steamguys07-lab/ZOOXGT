@@ -214,12 +214,36 @@ function projectToBranchSamples(
   const n = samples.length;
   let bestIdx = 0;
   let bestDistSq = Infinity;
-  for (let i = 0; i < n; i++) {
-    const sp = samples[i].pos;
-    const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
-    if (d2 < bestDistSq) {
-      bestDistSq = d2;
-      bestIdx = i;
+  if (n > 64) {
+    const stride = 12;
+    let coarseIdx = 0;
+    for (let i = 0; i < n; i += stride) {
+      const sp = samples[i].pos;
+      const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        coarseIdx = i;
+      }
+    }
+    bestIdx = coarseIdx;
+    for (let off = -16; off <= 16; off++) {
+      const i = closed ? (coarseIdx + off + n) % n : coarseIdx + off;
+      if (i < 0 || i >= n) continue;
+      const sp = samples[i].pos;
+      const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
+      }
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const sp = samples[i].pos;
+      const d2 = (x - sp.x) * (x - sp.x) + (z - sp.z) * (z - sp.z);
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
+      }
     }
   }
   const prevIdx = closed ? (bestIdx - 1 + n) % n : Math.max(0, bestIdx - 1);

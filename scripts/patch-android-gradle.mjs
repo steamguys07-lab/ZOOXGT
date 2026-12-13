@@ -35,6 +35,56 @@ if (fs.existsSync(manifestPath)) {
   console.log('AndroidManifest.xml aggiornato: android:screenOrientation="sensorLandscape".');
 }
 
+// Sync versionName, monotonic versionCode, and com.VELTRIX.com in android/app/build.gradle
+const pkgPath = path.join(rootDir, 'package.json');
+let appVersion = '1.1.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  if (pkg?.version) appVersion = String(pkg.version).trim();
+} catch {
+  // fallback
+}
+const [maj = 1, min = 1, pat = 0] = appVersion.split('.').map((v) => parseInt(v, 10) || 0);
+const computedVersionCode =
+  Number(process.env.APP_VERSION_CODE) || Math.max(1, maj * 10000 + min * 100 + pat);
+
+const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+if (fs.existsSync(appBuildGradlePath)) {
+  let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  gradle = gradle.replace(/applicationId\s+"[^"]*"/, 'applicationId "com.VELTRIX.com"');
+  gradle = gradle.replace(/namespace\s+"[^"]*"/, 'namespace "com.VELTRIX.com"');
+  gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${computedVersionCode}`);
+  gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
+  fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+  console.log(
+    `app/build.gradle aggiornato: com.VELTRIX.com v${appVersion} (versionCode=${computedVersionCode}).`,
+  );
+}
+
+// Sync VELTRIX app_name & package_name in res/values/strings.xml
+const stringsXmlPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+if (fs.existsSync(stringsXmlPath)) {
+  let xml = fs.readFileSync(stringsXmlPath, 'utf8');
+  xml = xml.replace(
+    /(<string name="app_name">)[^<]*(<\/string>)/,
+    '$1VELTRIX$2',
+  );
+  xml = xml.replace(
+    /(<string name="title_activity_main">)[^<]*(<\/string>)/,
+    '$1VELTRIX$2',
+  );
+  xml = xml.replace(
+    /(<string name="package_name">)[^<]*(<\/string>)/,
+    '$1com.VELTRIX.com$2',
+  );
+  xml = xml.replace(
+    /(<string name="custom_url_scheme">)[^<]*(<\/string>)/,
+    '$1com.VELTRIX.com$2',
+  );
+  fs.writeFileSync(stringsXmlPath, xml, 'utf8');
+  console.log('strings.xml aggiornato: VELTRIX (com.VELTRIX.com).');
+}
+
 // Configure Android styles.xml for true fullscreen + display cutout edge-to-edge
 const stylesPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'styles.xml');
 if (fs.existsSync(stylesPath)) {
