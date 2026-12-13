@@ -21,7 +21,7 @@ import {
 } from './carChaosSim.ts';
 import type { CarKinematicsState, RemoteCarProxyState } from './carChaosSim.ts';
 import { CIRCUIT_RAMPS, isForkJunctionOpen, projectToCircuit } from './trackMap.ts';
-import { DEFAULT_CAR_CONFIG } from './types.ts';
+import { DEFAULT_CAR_CONFIG, getCarPhysicsSpec } from './types.ts';
 import type { CarConfig, MatchSnapshot, PlayerInput, PlayerInputStep, PlayerSimState } from './types.ts';
 
 function clampCarToTrackBounds(r: RemoteCarProxyState): void {
@@ -76,6 +76,7 @@ export const NF_MUD = 8;
 export const NF_FINISHED = 16;
 export const NF_DESTROYED = 32;
 export const NF_CONNECTED = 64;
+export const NF_OIL_SPIN = 128;
 
 export interface NetCarState {
   slot: number;
@@ -309,6 +310,8 @@ export function netCarToKinematics(n: NetCarState, carConfig: CarConfig): CarKin
     driftCharge: 0,
     turboTimer: n.turbo,
     slowTimer: n.slow,
+    oilSpinTimer: (n.flags & NF_OIL_SPIN) !== 0 ? 0.35 : 0,
+    oilSpinDir: 1,
   };
 }
 
@@ -328,6 +331,7 @@ export function jsonSnapshotToNetFrame(snap: MatchSnapshot, localPlayerId: strin
     if (p.finished) flags |= NF_FINISHED;
     if ((p.carDestroyedTimer ?? 0) > 0) flags |= NF_DESTROYED;
     if (p.connected) flags |= NF_CONNECTED;
+    if ((p.carOilSpinTimer ?? 0) > 0) flags |= NF_OIL_SPIN;
     return {
       slot: p.slotIndex,
       flags,
@@ -764,8 +768,15 @@ export class SnapshotInterpolator {
       const ex = Math.min(0.45, Math.max(0, targetTimeSec - last.t));
       const prevProj = projectToCircuit(last.x, last.z);
       const heightOff = Math.max(0.45, Math.min(4.5, last.y - prevProj.groundY));
-      let px = last.x + Math.sin(last.yaw) * last.speed * ex;
-      let pz = last.z + Math.cos(last.yaw) * last.speed * ex;
+      const trackYaw = Math.atan2(prevProj.sample.dir.x, prevProj.sample.dir.z);
+      const yawDelta = wrapAngle(trackYaw - last.yaw);
+      const steeredYaw =
+        Math.abs(yawDelta) < 0.85
+          ? wrapAngle(last.yaw + yawDelta * Math.min(0.65, ex * 2.2))
+          : last.yaw;
+      const moveYaw = wrapAngle(last.yaw + wrapAngle(steeredYaw - last.yaw) * 0.5);
+      let px = last.x + Math.sin(moveYaw) * last.speed * ex;
+      let pz = last.z + Math.cos(moveYaw) * last.speed * ex;
       const proj = projectToCircuit(px, pz, prevProj.onShortcut, prevProj.sample.idx);
       const maxLat = Math.max(1.2, proj.halfWidth - 0.85);
       if (proj.absLateral > maxLat) {
@@ -774,7 +785,7 @@ export class SnapshotInterpolator {
         pz = proj.sample.pos.z + proj.sample.right.z * sign * maxLat;
       }
       const py = proj.groundY + heightOff;
-      return { x: px, y: py, z: pz, yaw: last.yaw, speed: last.speed };
+      return { x: px, y: py, z: pz, yaw: steeredYaw, speed: last.speed };
     }
     let i = n - 2;
     while (i > 0 && buf[i].t > targetTimeSec) i--;
@@ -807,6 +818,7 @@ interface HistEntry {
   moveZ: number;
   useItem: boolean;
   useItem2: boolean;
+  boostTurbo?: boolean;
   finished: boolean;
 }
 
@@ -915,6 +927,9 @@ export class CarPredictor {
   private remoteCars: PredRemoteCar[] = [];
   private predRemotes: PredRemoteCar[] = [];
   private localImpacts: PredLocalImpact[] = [];
+  private pendingBoostSlots: [boolean, boolean] = [false, false];
+  private lastOilSpinTimer = 0;
+  private lastOilSpinDir: -1 | 1 = 1;
 
   public get active(): boolean {
     return this.state !== null;
@@ -936,6 +951,30 @@ export class CarPredictor {
     this.carConfigsBySlot.set(slot, cfg);
   }
 
+  public queueOptimisticTurbo(slot: 1 | 2): void {
+    this.pendingBoostSlots[slot - 1] = true;
+    const s = this.state;
+    if (!s) return;
+    const spec = getCarPhysicsSpec(s.carConfig.modelId);
+    s.turboTimer = Math.max(s.turboTimer, 3.2);
+    s.speed = Math.max(s.speed, spec.topSpeedMs + 9.0);
+    s.vx = Math.sin(s.yaw) * s.speed;
+    s.vz = Math.cos(s.yaw) * s.speed;
+  }
+
+  public syncServerOilSpin(timer: number | undefined, dir: number | undefined): void {
+    if ((timer ?? 0) > 0) {
+      this.lastOilSpinTimer = timer!;
+      this.lastOilSpinDir = dir === -1 ? -1 : 1;
+      if (this.state) {
+        this.state.oilSpinTimer = Math.max(this.state.oilSpinTimer ?? 0, timer!);
+        this.state.oilSpinDir = this.lastOilSpinDir;
+      }
+    } else {
+      this.lastOilSpinTimer = 0;
+    }
+  }
+
   public deactivate(): void {
     this.state = null;
     this.prev = null;
@@ -943,6 +982,8 @@ export class CarPredictor {
     this.remoteCars = [];
     this.predRemotes = [];
     this.localImpacts = [];
+    this.pendingBoostSlots = [false, false];
+    this.lastOilSpinTimer = 0;
     this.acc = 0;
     this.errX = this.errY = this.errZ = this.errYaw = 0;
     this.timeScale = 1;
@@ -1030,6 +1071,7 @@ export class CarPredictor {
     this.predRemotes = this.cloneRemoteCars();
     this.state = netCarToKinematics(net, carConfig);
     this.history = [];
+    this.pendingBoostSlots = [false, false];
     this.acc = 0;
     this.errX = this.errY = this.errZ = this.errYaw = 0;
     this.lastServerStep = frame.simStep;
@@ -1139,6 +1181,14 @@ export class CarPredictor {
   ): void {
     s.turboTimer = Math.max(0, s.turboTimer - NET_STEP_DT);
     s.slowTimer = Math.max(0, s.slowTimer - NET_STEP_DT);
+    s.oilSpinTimer = Math.max(0, (s.oilSpinTimer ?? 0) - NET_STEP_DT);
+    if (h.boostTurbo) {
+      const spec = getCarPhysicsSpec(s.carConfig.modelId);
+      s.turboTimer = 3.2;
+      s.speed = Math.max(s.speed, spec.topSpeedMs + 9.0);
+      s.vx = Math.sin(s.yaw) * s.speed;
+      s.vz = Math.cos(s.yaw) * s.speed;
+    }
     const kin = stepCarPhysicsKinematics(
       s,
       { moveX: h.moveX, moveZ: h.moveZ } as PlayerInput,
@@ -1191,12 +1241,22 @@ export class CarPredictor {
     if (!s) return;
     this.syncPrev();
     this.seq += 1;
+    let boostTurbo = false;
+    if (useItem && this.pendingBoostSlots[0]) {
+      this.pendingBoostSlots[0] = false;
+      boostTurbo = true;
+    }
+    if (useItem2 && this.pendingBoostSlots[1]) {
+      this.pendingBoostSlots[1] = false;
+      boostTurbo = true;
+    }
     const h: HistEntry = {
       tick: this.seq,
       moveX: quantizeAxis(mx),
       moveZ: quantizeAxis(mz),
       useItem,
       useItem2,
+      ...(boostTurbo ? { boostTurbo: true } : {}),
       finished,
     };
     this.applyStep(s, h, this.predRemotes, true);
@@ -1370,8 +1430,22 @@ export class CarPredictor {
     }
 
     const expected = netCarToKinematics(me, ctx.carConfig);
+    if ((me.flags & NF_OIL_SPIN) !== 0) {
+      expected.oilSpinTimer = Math.max(0.25, this.lastOilSpinTimer);
+      expected.oilSpinDir = this.lastOilSpinDir;
+    } else {
+      expected.oilSpinTimer = 0;
+      this.lastOilSpinTimer = 0;
+    }
     const replayRemotes = this.cloneRemoteCars();
     for (const h of this.history) this.applyStep(expected, h, replayRemotes);
+    if ((this.pendingBoostSlots[0] || this.pendingBoostSlots[1]) && expected.turboTimer < 2.8) {
+      const spec = getCarPhysicsSpec(expected.carConfig.modelId);
+      expected.turboTimer = 3.2;
+      expected.speed = Math.max(expected.speed, spec.topSpeedMs + 9.0);
+      expected.vx = Math.sin(expected.yaw) * expected.speed;
+      expected.vz = Math.cos(expected.yaw) * expected.speed;
+    }
     for (const r of replayRemotes) {
       const prevPose = beforeRemoteBySlot.get(r.slot);
       if (!prevPose || ctx.respawn || ctx.finished) continue;
@@ -1397,12 +1471,20 @@ export class CarPredictor {
 
     const hard = ctx.respawn || ctx.finished || dist > HARD_SNAP_DIST;
     if (!hard && dist < 0.003 && Math.abs(dy) < 0.01 && Math.abs(dyaw) < 0.002) {
-      // Deterministic agreement: just adopt authoritative discrete state (timers, gear) silently
+      // Deterministic agreement: adopt authoritative state timers/kinematics silently
       s.turboTimer = expected.turboTimer;
       s.slowTimer = expected.slowTimer;
+      s.oilSpinTimer = expected.oilSpinTimer;
+      s.oilSpinDir = expected.oilSpinDir;
       s.gear = expected.gear;
+      s.gearShiftTimer = expected.gearShiftTimer;
       s.sampleHint = expected.sampleHint;
       s.onShortcut = expected.onShortcut;
+      s.drifting = expected.drifting;
+      s.velY = expected.velY;
+      s.steerAngle = expected.steerAngle;
+      s.suspVel = expected.suspVel;
+      s.yawVel = expected.yawVel;
       return;
     }
 
@@ -1425,11 +1507,6 @@ export class CarPredictor {
     this.errY = before.y - after.y;
     this.errZ = before.z - after.z;
     this.errYaw = wrapAngle(before.yaw - after.yaw);
-    if (dist > 0.25) {
-      this.errX *= 0.35;
-      this.errY *= 0.35;
-      this.errZ *= 0.35;
-    }
     if (Math.hypot(this.errX, this.errZ) > 6) {
       this.errX = this.errY = this.errZ = this.errYaw = 0;
     }

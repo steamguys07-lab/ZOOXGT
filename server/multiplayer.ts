@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import { performance } from 'node:perf_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   decodeCompactInput,
@@ -1351,18 +1352,18 @@ export class MultiplayerManager {
       const LOOP_MS = 1000 / 60;
       const FRAME_BACKLOG_BYTES = 12 * 1024;
       const JSON_BACKLOG_BYTES = 48 * 1024;
-      let lastTickTime = Date.now();
+      let lastTickTime = performance.now();
       let nextTickAt = lastTickTime + LOOP_MS;
       let lastBroadcastStatus: string = room.carChaosSim.status;
       let lastSentStep = 0;
       let lastBotAiStep = -2;
       let lastJsonAt = 0;
       let lastKeyframeAt = 0;
-      let lastSyncBroadcastAt = Date.now();
+      let lastSyncBroadcastAt = performance.now();
 
       const scheduleNext = () => {
         if (!room.carChaosSim || room.status === 'lobby') return;
-        const delay = Math.max(1, Math.round(nextTickAt - Date.now()));
+        const delay = Math.max(1, Math.round(nextTickAt - performance.now()));
         room.loopTimer = setTimeout(safeTick, delay);
       };
 
@@ -1371,7 +1372,7 @@ export class MultiplayerManager {
           runCarTick();
         } catch (err) {
           console.error('[CarChaos loop error]', err);
-          nextTickAt = Date.now() + LOOP_MS;
+          nextTickAt = performance.now() + LOOP_MS;
           scheduleNext();
         }
       };
@@ -1384,8 +1385,8 @@ export class MultiplayerManager {
         let forceIntroStartBroadcast = false;
         if (room.matchWaitingSync && sim.status === 'intro' && sim.introElapsedMs === 0) {
           const allReady = this.evaluateRoomMatchReady(room);
-          const nowSync = Date.now();
-          if (!allReady && nowSync < room.matchReadyDeadlineMs) {
+          const nowSync = performance.now();
+          if (!allReady && Date.now() < room.matchReadyDeadlineMs) {
             if (nowSync - lastSyncBroadcastAt >= 650) {
               lastSyncBroadcastAt = nowSync;
               this.broadcastMatchSync(room);
@@ -1403,13 +1404,14 @@ export class MultiplayerManager {
           lastTickTime = nowSync - 16;
           nextTickAt = nowSync + LOOP_MS;
         } else if (!room.matchWaitingSync && sim.status === 'intro' && sim.introElapsedMs === 0) {
+          const nowSync = performance.now();
           room.flushPendingSyncTick = undefined;
           forceIntroStartBroadcast = true;
-          lastTickTime = Date.now() - 16;
-          nextTickAt = Date.now() + LOOP_MS;
+          lastTickTime = nowSync - 16;
+          nextTickAt = nowSync + LOOP_MS;
         }
 
-        const now = Date.now();
+        const now = performance.now();
         const stepDt = Math.min(0.067, Math.max(0.001, (now - lastTickTime) / 1000));
         lastTickTime = now;
         nextTickAt += LOOP_MS;
@@ -1440,7 +1442,7 @@ export class MultiplayerManager {
           }
         }
 
-        // ---- slow channel: JSON snapshot (10 Hz while racing, 20 Hz in intro/countdown)
+        // ---- slow channel: compact cs_snap wire (full keyframe JSON on status changes / every 5s)
         const isKeyframe =
           statusChanged || adv.finishedNow || forceIntroStartBroadcast || now - lastKeyframeAt > 5000;
         const hasCriticalEvents = adv.hasEvents || statusChanged || adv.finishedNow || forceIntroStartBroadcast;
@@ -1448,12 +1450,13 @@ export class MultiplayerManager {
         if (hasCriticalEvents || isKeyframe || now - lastJsonAt >= jsonInterval) {
           lastJsonAt = now;
           if (isKeyframe) lastKeyframeAt = now;
-          const { snapshot: baseSnap } = sim.flushSnapshot(isKeyframe, !isKeyframe);
+          const { snapshot: baseSnap, includeBoxes } = sim.flushSnapshot(isKeyframe, !isKeyframe);
           this.attachIntroSkipMeta(room, baseSnap);
           lastBroadcastStatus = baseSnap.status;
           if (baseSnap.carChaos) {
             baseSnap.carChaos.personalNotice = undefined;
           }
+          const baseWire = isKeyframe ? null : encodeCarChaosWireSnapshot(baseSnap, includeBoxes);
           let sharedEncoded: string | null = null;
           for (const [playerId, ws] of room.sockets.entries()) {
             if (ws.readyState !== WebSocket.OPEN) continue;
@@ -1461,16 +1464,23 @@ export class MultiplayerManager {
             const notice = sim.getPlayerNotice(playerId);
             if (!notice) {
               if (sharedEncoded === null) {
-                sharedEncoded = JSON.stringify({ type: 'snapshot', snapshot: baseSnap });
+                sharedEncoded = isKeyframe
+                  ? JSON.stringify({ type: 'snapshot', snapshot: baseSnap })
+                  : JSON.stringify({ type: 'cs_snap', d: baseWire });
               }
               ws.send(sharedEncoded);
-            } else {
+            } else if (isKeyframe) {
               this.send(ws, {
                 type: 'snapshot',
                 snapshot: {
                   ...baseSnap,
                   carChaos: baseSnap.carChaos ? { ...baseSnap.carChaos, personalNotice: notice } : undefined,
                 },
+              });
+            } else {
+              this.send(ws, {
+                type: 'cs_snap',
+                d: { ...baseWire!, n: notice },
               });
             }
           }
@@ -1545,7 +1555,7 @@ export class MultiplayerManager {
         room.hideSeekSim.step(TICK_MS / 1000);
 
         for (const [playerId, ws] of room.sockets.entries()) {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 64 * 1024) {
             this.send(ws, {
               type: 'snapshot',
               snapshot: room.hideSeekSim.getSnapshotForPlayer(playerId),
@@ -1606,7 +1616,7 @@ export class MultiplayerManager {
         room.infectionSim.step(TICK_MS / 1000);
 
         for (const [playerId, ws] of room.sockets.entries()) {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 64 * 1024) {
             this.send(ws, {
               type: 'snapshot',
               snapshot: room.infectionSim.getSnapshotForPlayer(playerId),
@@ -2006,5 +2016,24 @@ export class MultiplayerManager {
     for (const t of room.disconnectTimers.values()) clearTimeout(t);
     this.rooms.delete(room.roomId);
     this.codeToRoomId.delete(room.code);
+  }
+
+  public close(): void {
+    clearInterval(this.heartbeatTimer);
+    for (const room of Array.from(this.rooms.values())) {
+      this.destroyRoom(room);
+    }
+    for (const client of this.wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      this.wss.close();
+    } catch {
+      // ignore
+    }
   }
 }

@@ -17,6 +17,8 @@ import {
 import type { CircuitTrackId } from '../shared/types.ts';
 import { BabylonTrackWorldBuilder as BabylonCircuitWorldBuilder } from './babylonTrackWorld.ts';
 
+import { isMobileDevice } from './qualityDetect.ts';
+
 const previewCache = new Map<CircuitTrackId, string>();
 const inFlight = new Map<CircuitTrackId, Promise<string | null>>();
 let serialQueue: Promise<unknown> = Promise.resolve();
@@ -27,7 +29,7 @@ export function setTrackPreviewPaused(paused: boolean): void {
 }
 
 async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string | null> {
-  if (typeof document === 'undefined' || previewCapturePaused) return null;
+  if (typeof document === 'undefined' || previewCapturePaused || isMobileDevice()) return null;
   const cached = previewCache.get(trackId);
   if (cached) return cached;
 
@@ -170,9 +172,9 @@ async function renderRealTrackSnapshot(trackId: CircuitTrackId): Promise<string 
 }
 
 export function captureTrackPreview(trackId: CircuitTrackId): Promise<string | null> {
+  if (previewCapturePaused || isMobileDevice()) return Promise.resolve(previewCache.get(trackId) ?? null);
   const cached = previewCache.get(trackId);
   if (cached) return Promise.resolve(cached);
-  if (previewCapturePaused) return Promise.resolve(null);
 
   const existing = inFlight.get(trackId);
   if (existing) return existing;
@@ -190,7 +192,7 @@ export function getCachedTrackPreview(trackId: CircuitTrackId): string | null {
   return previewCache.get(trackId) ?? null;
 }
 
-export function useTrackPreview(trackId: CircuitTrackId): string | null {
+export function useTrackPreview(trackId: CircuitTrackId, enable3dCapture = true): string | null {
   const [src, setSrc] = useState<string | null>(() => previewCache.get(trackId) ?? null);
 
   useEffect(() => {
@@ -200,6 +202,9 @@ export function useTrackPreview(trackId: CircuitTrackId): string | null {
       return;
     }
     setSrc(null);
+    if (!enable3dCapture || previewCapturePaused || isMobileDevice()) {
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (cancelled || previewCapturePaused) return;
@@ -207,21 +212,13 @@ export function useTrackPreview(trackId: CircuitTrackId): string | null {
         if (!cancelled && url) {
           setSrc(url);
         }
-        if (!cancelled && !previewCapturePaused) {
-          const others: CircuitTrackId[] = (['classic', 'ring', 'candy', 'rally'] as CircuitTrackId[]).filter(
-            (id) => id !== trackId && !previewCache.has(id),
-          );
-          others.forEach((other, idx) => {
-            window.setTimeout(() => void captureTrackPreview(other), 120 * (idx + 1));
-          });
-        }
       });
-    }, 60);
+    }, 80);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [trackId]);
+  }, [trackId, enable3dCapture]);
 
   return src;
 }

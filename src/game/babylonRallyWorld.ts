@@ -231,6 +231,8 @@ export class BabylonRallyWorldBuilder {
   private finishFlashTimer = 0;
   private finishConfetti: FinishConfettiOrb[] = [];
   private finishSmokes: FinishSmokePlume[] = [];
+  private freeFinishConfetti: Mesh[] = [];
+  private freeFinishSmokes: Mesh[] = [];
   private confettiMats: StandardMaterial[] = [];
   private smokePlumeMats: StandardMaterial[] = [];
   private lastDynamicElapsed = 0;
@@ -707,8 +709,8 @@ export class BabylonRallyWorldBuilder {
 
     this.finishFlashTimer = Math.max(this.finishFlashTimer, 2.8);
     const fin = CIRCUIT_SAMPLES[CIRCUIT_FINISH_SAMPLE_IDX];
-    const confettiCount = this.lowQualityMode ? 18 : 38;
-    const smokeCount = this.lowQualityMode ? 8 : 16;
+    const confettiCount = this.lowQualityMode ? 18 : 36;
+    const smokeCount = this.lowQualityMode ? 8 : 14;
 
     for (let i = 0; i < confettiCount; i++) {
       const mat = this.confettiMats[(i + rank) % Math.max(1, this.confettiMats.length)];
@@ -716,18 +718,24 @@ export class BabylonRallyWorldBuilder {
       const side = i % 2 === 0 ? 1 : -1;
       const spread = (Math.random() - 0.5) * fin.halfWidth * 1.65;
       const fwdSpread = (Math.random() - 0.3) * 8;
-      const mesh = MeshBuilder.CreateBox(
-        `fin_conf_${Math.random().toString(36).slice(2, 7)}`,
-        { width: 0.34, height: 0.05, depth: 0.52 },
-        scene,
-      );
+      let mesh = this.freeFinishConfetti.pop();
+      if (!mesh || mesh.isDisposed()) {
+        mesh = MeshBuilder.CreateBox(
+          `fin_conf_${Math.random().toString(36).slice(2, 7)}`,
+          { width: 0.34, height: 0.05, depth: 0.52 },
+          scene,
+        );
+        mesh.isPickable = false;
+      }
+      mesh.setEnabled(true);
+      mesh.scaling.setAll(1);
+      mesh.rotation.set(0, 0, 0);
       mesh.position.set(
         fin.pos.x + fin.right.x * spread + fin.dir.x * fwdSpread,
         fin.pos.y + 5.8 + Math.random() * 2.5,
         fin.pos.z + fin.right.z * spread + fin.dir.z * fwdSpread,
       );
       mesh.material = mat;
-      mesh.isPickable = false;
       this.finishConfetti.push({
         mesh,
         vx: fin.right.x * side * (1.5 + Math.random() * 5.2) + (Math.random() - 0.5) * 4,
@@ -746,18 +754,23 @@ export class BabylonRallyWorldBuilder {
       const side = i % 2 === 0 ? -1 : 1;
       const baseLat = side * (fin.halfWidth + 0.65);
       const fwd = ((i % 4) - 1.5) * 2.1;
-      const mesh = MeshBuilder.CreateSphere(
-        `fin_smk_${Math.random().toString(36).slice(2, 7)}`,
-        { diameter: 1.1, segments: 6 },
-        scene,
-      );
+      let mesh = this.freeFinishSmokes.pop();
+      if (!mesh || mesh.isDisposed()) {
+        mesh = MeshBuilder.CreateSphere(
+          `fin_smk_${Math.random().toString(36).slice(2, 7)}`,
+          { diameter: 1.1, segments: 6 },
+          scene,
+        );
+        mesh.isPickable = false;
+      }
+      mesh.setEnabled(true);
+      mesh.scaling.setAll(0.7);
       mesh.position.set(
         fin.pos.x + fin.right.x * baseLat + fin.dir.x * fwd,
         fin.pos.y + 0.6 + (i % 3) * 0.4,
         fin.pos.z + fin.right.z * baseLat + fin.dir.z * fwd,
       );
       mesh.material = mat;
-      mesh.isPickable = false;
       this.finishSmokes.push({
         mesh,
         vy: 3.4 + Math.random() * 2.8,
@@ -993,6 +1006,147 @@ export class BabylonRallyWorldBuilder {
     return model;
   }
 
+  private createProjectileVisual(scene: Scene): ProjectileVisual {
+    const uid = `pool_hm_${Math.random().toString(36).slice(2, 7)}`;
+    const root = new TransformNode(`proj_root_${uid}`, scene);
+
+    const body = MeshBuilder.CreateCylinder(
+      `proj_body_${uid}`,
+      { height: 1.2, diameter: 0.36, tessellation: 10 },
+      scene,
+    );
+    body.rotation.x = Math.PI / 2;
+    body.material = this.homingMat;
+    body.parent = root;
+
+    const nose = MeshBuilder.CreateCylinder(
+      `proj_nose_${uid}`,
+      { height: 0.58, diameterTop: 0.02, diameterBottom: 0.38, tessellation: 10 },
+      scene,
+    );
+    nose.rotation.x = Math.PI / 2;
+    nose.position.z = 0.86;
+    nose.material = this.rocketFinMat;
+    nose.parent = root;
+
+    for (let fi = 0; fi < 4; fi++) {
+      const fin = MeshBuilder.CreateBox(
+        `proj_fin_${uid}_${fi}`,
+        { width: 0.05, height: 0.36, depth: 0.4 },
+        scene,
+      );
+      const ang = (fi * Math.PI) / 2;
+      fin.position.set(Math.sin(ang) * 0.22, Math.cos(ang) * 0.22, -0.42);
+      fin.rotation.z = -ang;
+      fin.material = this.rocketFinMat;
+      fin.parent = root;
+    }
+
+    const flame = MeshBuilder.CreateCylinder(
+      `proj_flm_${uid}`,
+      { height: 0.78, diameterTop: 0.02, diameterBottom: 0.3, tessellation: 8 },
+      scene,
+    );
+    flame.rotation.x = -Math.PI / 2;
+    flame.position.z = -0.92;
+    flame.material = this.rocketFlameMat;
+    flame.parent = root;
+
+    const ring = MeshBuilder.CreateTorus(
+      `proj_ring_${uid}`,
+      { diameter: 0.72, thickness: 0.07, tessellation: 14 },
+      scene,
+    );
+    ring.material = this.pickupRingMats.homing_missile || this.warnRingMat;
+    ring.parent = root;
+
+    return { root, flame, ring };
+  }
+
+  private createBombVisual(scene: Scene): BombVisual {
+    const uid = `bmp_${Math.random().toString(36).slice(2, 7)}`;
+    const root = new TransformNode(`bomb_root_${uid}`, scene);
+    const sphere = MeshBuilder.CreateSphere(`bomb_s_${uid}`, { diameter: 1.08, segments: 12 }, scene);
+    sphere.material = this.bombBodyMat;
+    sphere.parent = root;
+
+    const collar = MeshBuilder.CreateCylinder(
+      `bomb_c_${uid}`,
+      { height: 0.18, diameter: 0.42, tessellation: 10 },
+      scene,
+    );
+    collar.position.y = 0.5;
+    collar.material = this.bombFuseMat;
+    collar.parent = root;
+
+    const beacon = MeshBuilder.CreateSphere(`bomb_b_${uid}`, { diameter: 0.36, segments: 8 }, scene);
+    beacon.position.y = 0.68;
+    beacon.material = this.bombBeaconMat;
+    beacon.parent = root;
+
+    const ring = MeshBuilder.CreateTorus(
+      `bomb_r_${uid}`,
+      { diameter: 2.4, thickness: 0.12, tessellation: 18 },
+      scene,
+    );
+    ring.position.y = -0.45;
+    ring.material = this.bombBeaconMat;
+    ring.parent = root;
+
+    return { root, beacon, ring };
+  }
+
+  private createLightningVisual(scene: Scene): LightningVisual {
+    const uid = `ltp_${Math.random().toString(36).slice(2, 7)}`;
+    const disc = MeshBuilder.CreateDisc(`lt_disc_${uid}`, { radius: 3.6, tessellation: 20 }, scene);
+    disc.rotation.x = Math.PI / 2;
+    disc.material = this.warnMat;
+
+    const ring = MeshBuilder.CreateTorus(
+      `lt_ring_${uid}`,
+      { diameter: 7.2, thickness: 0.2, tessellation: 20 },
+      scene,
+    );
+    ring.material = this.warnRingMat;
+
+    const boltGroup = new TransformNode(`lt_bolt_${uid}`, scene);
+    const offsets = [
+      { y: 15, x: 0.6, rx: 0.28 },
+      { y: 11, x: -0.5, rx: -0.32 },
+      { y: 7, x: 0.45, rx: 0.26 },
+      { y: 2.5, x: 0, rx: -0.2 },
+    ];
+    offsets.forEach((seg, si) => {
+      const arm = MeshBuilder.CreateCylinder(
+        `lt_seg_${uid}_${si}`,
+        { height: 5.2, diameter: 0.45 - si * 0.04, tessellation: 6 },
+        scene,
+      );
+      arm.position.set(seg.x, seg.y, 0);
+      arm.rotation.z = seg.rx;
+      arm.material = this.boltMat;
+      arm.parent = boltGroup;
+    });
+
+    return { disc, ring, boltGroup };
+  }
+
+  private createShockwaveVisual(scene: Scene): ShockwaveVisual {
+    const uid = `swp_${Math.random().toString(36).slice(2, 7)}`;
+    const torus = MeshBuilder.CreateTorus(
+      `sw_${uid}`,
+      { diameter: 2.0, thickness: 0.24, tessellation: 24 },
+      scene,
+    );
+    torus.material = this.shockMat;
+
+    const disc = MeshBuilder.CreateDisc(`sw_d_${uid}`, { radius: 1.0, tessellation: 24 }, scene);
+    disc.rotation.x = Math.PI / 2;
+    disc.material = this.shockDiscMat;
+
+    return { torus, disc };
+  }
+
   public async prebuildPowerupPoolAsync(
     itemBoxes: CarChaosMatchState['itemBoxes'],
     isCancelled?: () => boolean,
@@ -1003,7 +1157,8 @@ export class BabylonRallyWorldBuilder {
     const prevBlockDirty = scene.blockMaterialDirtyMechanism;
     scene.blockMaterialDirtyMechanism = true;
     try {
-      for (const box of itemBoxes) {
+      for (let bi = 0; bi < itemBoxes.length; bi++) {
+        const box = itemBoxes[bi];
         if (isCancelled?.() || scene.isDisposed) return;
         if (this.itemBoxPool.has(box.id)) continue;
         const root = new TransformNode(`ibox_root_${box.id}`, scene);
@@ -1016,12 +1171,78 @@ export class BabylonRallyWorldBuilder {
         );
         ring.parent = root;
         const entry: PickupVisual = { root, spinner, ring, models: {} };
-        const initialModel = this.ensurePowerupModel(box.id, entry, box.kind, scene);
-        initialModel.setEnabled(true);
+        for (const k of POWERUP_KINDS) {
+          const model = this.ensurePowerupModel(box.id, entry, k, scene);
+          model.setEnabled(k === box.kind);
+        }
         const rMat = this.pickupRingMats[box.kind];
         if (rMat) ring.material = rMat;
         this.itemBoxPool.set(box.id, entry);
         if (await checkpoint()) return;
+      }
+
+      if (this.freeHomingProjectiles.length === 0 && this.projectilePool.size === 0) {
+        for (let i = 0; i < 12; i++) {
+          const pv = this.createProjectileVisual(scene);
+          pv.root.setEnabled(false);
+          this.freeHomingProjectiles.push(pv);
+          if (i % 4 === 3 && (await checkpoint())) return;
+        }
+      }
+      if (this.freeBombs.length === 0 && this.bombPool.size === 0) {
+        for (let i = 0; i < 10; i++) {
+          const bv = this.createBombVisual(scene);
+          bv.root.setEnabled(false);
+          this.freeBombs.push(bv);
+          if (i % 4 === 3 && (await checkpoint())) return;
+        }
+      }
+      if (this.freeLightnings.length === 0 && this.lightningPool.size === 0) {
+        for (let i = 0; i < 4; i++) {
+          const lt = this.createLightningVisual(scene);
+          lt.disc.setEnabled(false);
+          lt.ring.setEnabled(false);
+          lt.boltGroup.setEnabled(false);
+          this.freeLightnings.push(lt);
+        }
+        if (await checkpoint()) return;
+      }
+      if (this.freeShockwaves.length === 0 && this.shockwavePool.size === 0) {
+        for (let i = 0; i < 4; i++) {
+          const sw = this.createShockwaveVisual(scene);
+          sw.torus.setEnabled(false);
+          sw.disc.setEnabled(false);
+          this.freeShockwaves.push(sw);
+        }
+        if (await checkpoint()) return;
+      }
+      if (this.freeFinishConfetti.length === 0 && this.finishConfetti.length === 0 && this.confettiMats.length > 0) {
+        const cCount = this.lowQualityMode ? 18 : 36;
+        for (let i = 0; i < cCount; i++) {
+          const mesh = MeshBuilder.CreateBox(
+            `fin_conf_pool_${i}`,
+            { width: 0.34, height: 0.05, depth: 0.52 },
+            scene,
+          );
+          mesh.material = this.confettiMats[i % this.confettiMats.length];
+          mesh.isPickable = false;
+          mesh.setEnabled(false);
+          this.freeFinishConfetti.push(mesh);
+        }
+      }
+      if (this.freeFinishSmokes.length === 0 && this.finishSmokes.length === 0 && this.smokePlumeMats.length > 0) {
+        const sCount = this.lowQualityMode ? 8 : 14;
+        for (let i = 0; i < sCount; i++) {
+          const mesh = MeshBuilder.CreateSphere(
+            `fin_smk_pool_${i}`,
+            { diameter: 1.1, segments: 6 },
+            scene,
+          );
+          mesh.material = this.smokePlumeMats[i % this.smokePlumeMats.length];
+          mesh.isPickable = false;
+          mesh.setEnabled(false);
+          this.freeFinishSmokes.push(mesh);
+        }
       }
     } finally {
       scene.blockMaterialDirtyMechanism = prevBlockDirty;
@@ -1266,7 +1487,10 @@ export class BabylonRallyWorldBuilder {
       const c = this.finishConfetti[i];
       c.life += dt;
       if (c.life >= c.maxLife) {
-        if (!c.mesh.isDisposed()) c.mesh.dispose();
+        if (!c.mesh.isDisposed()) {
+          c.mesh.setEnabled(false);
+          this.freeFinishConfetti.push(c.mesh);
+        }
         this.finishConfetti.splice(i, 1);
         continue;
       }
@@ -1286,7 +1510,10 @@ export class BabylonRallyWorldBuilder {
       const s = this.finishSmokes[i];
       s.life += dt;
       if (s.life >= s.maxLife) {
-        if (!s.mesh.isDisposed()) s.mesh.dispose();
+        if (!s.mesh.isDisposed()) {
+          s.mesh.setEnabled(false);
+          this.freeFinishSmokes.push(s.mesh);
+        }
         this.finishSmokes.splice(i, 1);
         continue;
       }
@@ -1374,60 +1601,7 @@ export class BabylonRallyWorldBuilder {
       if (!pv) {
         pv = this.freeHomingProjectiles.pop();
         if (!pv) {
-          const uid = `pool_hm_${Math.random().toString(36).slice(2, 7)}`;
-          const root = new TransformNode(`proj_root_${uid}`, scene);
-
-          const body = MeshBuilder.CreateCylinder(
-            `proj_body_${uid}`,
-            { height: 1.2, diameter: 0.36, tessellation: 10 },
-            scene,
-          );
-          body.rotation.x = Math.PI / 2;
-          body.material = this.homingMat;
-          body.parent = root;
-
-          const nose = MeshBuilder.CreateCylinder(
-            `proj_nose_${uid}`,
-            { height: 0.58, diameterTop: 0.02, diameterBottom: 0.38, tessellation: 10 },
-            scene,
-          );
-          nose.rotation.x = Math.PI / 2;
-          nose.position.z = 0.86;
-          nose.material = this.rocketFinMat;
-          nose.parent = root;
-
-          for (let fi = 0; fi < 4; fi++) {
-            const fin = MeshBuilder.CreateBox(
-              `proj_fin_${uid}_${fi}`,
-              { width: 0.05, height: 0.36, depth: 0.4 },
-              scene,
-            );
-            const ang = (fi * Math.PI) / 2;
-            fin.position.set(Math.sin(ang) * 0.22, Math.cos(ang) * 0.22, -0.42);
-            fin.rotation.z = -ang;
-            fin.material = this.rocketFinMat;
-            fin.parent = root;
-          }
-
-          const flame = MeshBuilder.CreateCylinder(
-            `proj_flm_${uid}`,
-            { height: 0.78, diameterTop: 0.02, diameterBottom: 0.3, tessellation: 8 },
-            scene,
-          );
-          flame.rotation.x = -Math.PI / 2;
-          flame.position.z = -0.92;
-          flame.material = this.rocketFlameMat;
-          flame.parent = root;
-
-          const ring = MeshBuilder.CreateTorus(
-            `proj_ring_${uid}`,
-            { diameter: 0.72, thickness: 0.07, tessellation: 14 },
-            scene,
-          );
-          ring.material = this.pickupRingMats.homing_missile || this.warnRingMat;
-          ring.parent = root;
-
-          pv = { root, flame, ring };
+          pv = this.createProjectileVisual(scene);
         } else {
           pv.root.setEnabled(true);
         }
@@ -1457,36 +1631,7 @@ export class BabylonRallyWorldBuilder {
       if (!bv) {
         bv = this.freeBombs.pop();
         if (!bv) {
-          const uid = `bmp_${Math.random().toString(36).slice(2, 7)}`;
-          const root = new TransformNode(`bomb_root_${uid}`, scene);
-          const sphere = MeshBuilder.CreateSphere(`bomb_s_${uid}`, { diameter: 1.08, segments: 12 }, scene);
-          sphere.material = this.bombBodyMat;
-          sphere.parent = root;
-
-          const collar = MeshBuilder.CreateCylinder(
-            `bomb_c_${uid}`,
-            { height: 0.18, diameter: 0.42, tessellation: 10 },
-            scene,
-          );
-          collar.position.y = 0.5;
-          collar.material = this.bombFuseMat;
-          collar.parent = root;
-
-          const beacon = MeshBuilder.CreateSphere(`bomb_b_${uid}`, { diameter: 0.36, segments: 8 }, scene);
-          beacon.position.y = 0.68;
-          beacon.material = this.bombBeaconMat;
-          beacon.parent = root;
-
-          const ring = MeshBuilder.CreateTorus(
-            `bomb_r_${uid}`,
-            { diameter: 2.4, thickness: 0.12, tessellation: 18 },
-            scene,
-          );
-          ring.position.y = -0.45;
-          ring.material = this.bombBeaconMat;
-          ring.parent = root;
-
-          bv = { root, beacon, ring };
+          bv = this.createBombVisual(scene);
         } else {
           bv.root.setEnabled(true);
         }
@@ -1517,38 +1662,7 @@ export class BabylonRallyWorldBuilder {
       if (!entry) {
         entry = this.freeLightnings.pop();
         if (!entry) {
-          const uid = `ltp_${Math.random().toString(36).slice(2, 7)}`;
-          const disc = MeshBuilder.CreateDisc(`lt_disc_${uid}`, { radius: 3.6, tessellation: 20 }, scene);
-          disc.rotation.x = Math.PI / 2;
-          disc.material = this.warnMat;
-
-          const ring = MeshBuilder.CreateTorus(
-            `lt_ring_${uid}`,
-            { diameter: 7.2, thickness: 0.2, tessellation: 20 },
-            scene,
-          );
-          ring.material = this.warnRingMat;
-
-          const boltGroup = new TransformNode(`lt_bolt_${uid}`, scene);
-          const offsets = [
-            { y: 15, x: 0.6, rx: 0.28 },
-            { y: 11, x: -0.5, rx: -0.32 },
-            { y: 7, x: 0.45, rx: 0.26 },
-            { y: 2.5, x: 0, rx: -0.2 },
-          ];
-          offsets.forEach((seg, si) => {
-            const arm = MeshBuilder.CreateCylinder(
-              `lt_seg_${uid}_${si}`,
-              { height: 5.2, diameter: 0.45 - si * 0.04, tessellation: 6 },
-              scene,
-            );
-            arm.position.set(seg.x, seg.y, 0);
-            arm.rotation.z = seg.rx;
-            arm.material = this.boltMat;
-            arm.parent = boltGroup;
-          });
-
-          entry = { disc, ring, boltGroup };
+          entry = this.createLightningVisual(scene);
         } else {
           entry.disc.setEnabled(true);
           entry.ring.setEnabled(true);
@@ -1584,19 +1698,7 @@ export class BabylonRallyWorldBuilder {
       if (!entry) {
         entry = this.freeShockwaves.pop();
         if (!entry) {
-          const uid = `swp_${Math.random().toString(36).slice(2, 7)}`;
-          const torus = MeshBuilder.CreateTorus(
-            `sw_${uid}`,
-            { diameter: 2.0, thickness: 0.24, tessellation: 24 },
-            scene,
-          );
-          torus.material = this.shockMat;
-
-          const disc = MeshBuilder.CreateDisc(`sw_d_${uid}`, { radius: 1.0, tessellation: 24 }, scene);
-          disc.rotation.x = Math.PI / 2;
-          disc.material = this.shockDiscMat;
-
-          entry = { torus, disc };
+          entry = this.createShockwaveVisual(scene);
         } else {
           entry.torus.setEnabled(true);
           entry.disc.setEnabled(true);
@@ -1658,8 +1760,12 @@ export class BabylonRallyWorldBuilder {
 
     for (const c of this.finishConfetti) if (!c.mesh.isDisposed()) c.mesh.dispose();
     this.finishConfetti = [];
+    for (const m of this.freeFinishConfetti) if (!m.isDisposed()) m.dispose();
+    this.freeFinishConfetti = [];
     for (const s of this.finishSmokes) if (!s.mesh.isDisposed()) s.mesh.dispose();
     this.finishSmokes = [];
+    for (const m of this.freeFinishSmokes) if (!m.isDisposed()) m.dispose();
+    this.freeFinishSmokes = [];
     this.confettiMats = [];
     this.smokePlumeMats = [];
     this.finishFlashBeams = [];

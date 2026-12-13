@@ -37,16 +37,13 @@ import { SkinAvatar } from './components/SkinAvatar.tsx';
 import { TrackPreviewImage } from './components/TrackPreviewImage.tsx';
 import { soundEngine } from './game/audio.ts';
 import {
-  preloadAllAnimalAssets,
   preloadAnimalGlb,
+  preloadColormapAsset,
 } from './game/babylonAnimalCharacter.ts';
 import { prewarmCarEnvironmentFaces } from './game/carEnvironment.ts';
 import { getPreferredCircuitTrack, setPreferredCircuitTrack } from './game/circuitTrackPref.ts';
 import { detectRecommendedQuality, isMobileDevice } from './game/qualityDetect.ts';
-import {
-  prewarmGarageThumbnails,
-  setStudioThumbnailsPaused,
-} from './game/studioThumbnails.ts';
+import { setStudioThumbnailsPaused } from './game/studioThumbnails.ts';
 import { setTrackPreviewPaused } from './game/trackPreviewCapture.ts';
 import { useAppUpdater } from './hooks/useAppUpdater.ts';
 import { useLandscapeLock } from './hooks/useLandscapeLock.ts';
@@ -493,9 +490,10 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     prewarmCarEnvironmentFaces();
+    const cachedCharId = loadCachedProfile()?.equippedSkin?.characterId || 'fox';
     void Promise.race([
-      preloadAllAnimalAssets(),
-      new Promise<void>((res) => window.setTimeout(res, 1400)),
+      Promise.all([preloadColormapAsset(), preloadAnimalGlb(cachedCharId)]),
+      new Promise<void>((res) => window.setTimeout(res, 2200)),
     ]).then(() => {
       if (alive) setBootAssetsReady(true);
     });
@@ -1354,17 +1352,6 @@ export default function App() {
     (screen !== 'home' || homeSceneReady);
 
   useEffect(() => {
-    if (!bootReady || screen !== 'home' || !profile) return;
-    const t = window.setTimeout(() => {
-      prewarmGarageThumbnails(
-        profile.equippedSkin?.characterId,
-        profile.equippedCar?.modelId,
-      );
-    }, 280);
-    return () => window.clearTimeout(t);
-  }, [bootReady, screen, profile?.id]);
-
-  useEffect(() => {
     if (!bootReady || !bootOverlayMounted) return;
     const t = window.setTimeout(() => {
       setBootOverlayMounted(false);
@@ -1959,6 +1946,7 @@ export default function App() {
                   <TrackPreviewImage
                     trackId={soloTrack}
                     alt={CIRCUIT_TRACK_META[soloTrack].name}
+                    enable3dCapture={false}
                     className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                   />
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06133A]/95 via-[#06133A]/35 to-transparent" />

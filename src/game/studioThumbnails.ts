@@ -59,7 +59,8 @@ function getSharedContext(width: number, height: number): SharedThumbContext {
     canvas.width = width;
     canvas.height = height;
 
-    const engine = new Engine(canvas, true, {
+    const mobile = isMobileDevice();
+    const engine = new Engine(canvas, !mobile, {
       preserveDrawingBuffer: true,
       stencil: false,
       alpha: true,

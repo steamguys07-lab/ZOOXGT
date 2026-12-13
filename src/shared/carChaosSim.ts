@@ -1403,6 +1403,7 @@ export class CarChaosWorld {
       if (c.finished) flags |= 16;
       if (c.destroyedTimer > 0 || c.eliminated) flags |= 32;
       if (c.connected) flags |= 64;
+      if (c.oilSpinTimer > 0) flags |= 128;
       return {
         slot: c.slotIndex,
         flags,

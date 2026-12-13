@@ -256,6 +256,8 @@ export class GameEngine {
   private prevSentUseItem2 = false;
   private pendingNetUseItem = false;
   private pendingNetUseItem2 = false;
+  private needUrgentInputFlush = false;
+  private lastReconciledEventTick = -1;
   private prevSentMoveX = 0;
   private prevSentMoveZ = 0;
   private get localCarPred() {
@@ -1254,24 +1256,28 @@ export class GameEngine {
     const mz = quantizeAxis(this.input.moveZ || 0);
     let respawn = false;
     let impact = (serverP.carHitTimer ?? 0) > 0.35;
-    for (const ev of snap.events) {
-      if (ev.playerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
-        if (ev.type === 'car_respawn') {
-          respawn = true;
-        } else if (
-          ev.type === 'car_collision' ||
-          ev.type === 'car_wall_hit' ||
-          ev.type === 'car_hit' ||
-          ev.type === 'car_bomb_explode' ||
-          ev.type === 'car_lightning_hit' ||
-          ev.type === 'car_shockwave' ||
-          ev.type === 'car_oil_slip' ||
-          ev.type === 'car_mud_hit'
-        ) {
-          impact = true;
+    if (snap.tick > this.lastReconciledEventTick) {
+      this.lastReconciledEventTick = snap.tick;
+      for (const ev of snap.events) {
+        if (ev.playerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
+          if (ev.type === 'car_respawn') {
+            respawn = true;
+          } else if (
+            ev.type === 'car_collision' ||
+            ev.type === 'car_wall_hit' ||
+            ev.type === 'car_hit' ||
+            ev.type === 'car_bomb_explode' ||
+            ev.type === 'car_lightning_hit' ||
+            ev.type === 'car_shockwave' ||
+            ev.type === 'car_oil_slip' ||
+            ev.type === 'car_mud_hit'
+          ) {
+            impact = true;
+          }
         }
       }
     }
+    this.predictor.syncServerOilSpin(serverP.carOilSpinTimer, serverP.carOilSpinDir);
     setCircuitTrack(snap.carChaos?.trackId ?? 'classic');
     if (!this.predictor.active) {
       this.predictor.init(frame, me, cfg, finished, mx, mz, now);
@@ -1282,10 +1288,6 @@ export class GameEngine {
     if (this.predictor.isBehindServer()) {
       this.predictor.init(frame, me, cfg, finished, mx, mz, now);
       this.sendPredictedInputs(now, true);
-    }
-    if ((serverP.carOilSpinTimer ?? 0) > (this.predictor.state?.oilSpinTimer ?? 0) + 0.1 && this.predictor.state) {
-      this.predictor.state.oilSpinTimer = serverP.carOilSpinTimer;
-      this.predictor.state.oilSpinDir = serverP.carOilSpinDir;
     }
   }
 
@@ -1376,11 +1378,7 @@ export class GameEngine {
     if (kind === 'turbo') {
       this.lastOptTurboTime = now;
       soundEngine.playCarTurbo();
-      const spec = getCarPhysicsSpec(this.localCarPred.carConfig.modelId);
-      this.localCarPred.turboTimer = Math.max(this.localCarPred.turboTimer, 3.2);
-      this.localCarPred.speed = Math.max(this.localCarPred.speed, spec.topSpeedMs + 9.0);
-      this.localCarPred.vx = fwdX * this.localCarPred.speed;
-      this.localCarPred.vz = fwdZ * this.localCarPred.speed;
+      this.predictor.queueOptimisticTurbo(slot);
       this.spawnBurst({ x: px, y: py + 0.4, z: pz }, '#38BDF8', 10);
       return;
     }
@@ -1553,10 +1551,20 @@ export class GameEngine {
 
 
   private initParticlePool(): void {
+    const burstHexes = [
+      '#38BDF8', '#22C55E', '#06B6D4', '#8B5CF6', '#A16207', '#F97316', '#E11D48',
+      '#FFFFFF', '#FACC15', '#EF4444', '#10B981', '#DC2626', '#6366F1', '#475569',
+      '#334155', '#FDE68A', '#CBD5E1', '#1E293B', '#78350F', '#D97706', '#F43F5E',
+    ];
+    for (const hex of burstHexes) {
+      this.getParticleMaterial(hex);
+    }
     if (this.particlePool.length > 0) return;
     const poolSize = 56;
+    const defaultMat = this.getParticleMaterial('#FACC15');
     for (let i = 0; i < poolSize; i++) {
       const mesh = MeshBuilder.CreateBox(`ppool_${i}`, { size: 0.22 }, this.scene);
+      mesh.material = defaultMat;
       mesh.isVisible = false;
       this.particlePool.push({
         mesh,
@@ -2340,7 +2348,6 @@ export class GameEngine {
     const compiledKeys = new Set<string>();
     const compilePairs: { mat: Material; mesh: AbstractMesh; useInstances: boolean }[] = [];
     for (const mesh of this.scene.meshes) {
-      if (!mesh.isEnabled()) continue;
       const mat = mesh.material;
       if (!mat || mesh.getTotalVertices() === 0) continue;
       if (typeof mat.forceCompilationAsync !== 'function') continue;
@@ -2349,6 +2356,16 @@ export class GameEngine {
       if (compiledKeys.has(key)) continue;
       compiledKeys.add(key);
       compilePairs.push({ mat, mesh, useInstances });
+    }
+    if (this.particlePool.length > 0) {
+      const sampleParticleMesh = this.particlePool[0].mesh;
+      for (const pMat of this.particleMats.values()) {
+        if (typeof pMat.forceCompilationAsync !== 'function') continue;
+        const key = `${pMat.uniqueId}_0`;
+        if (compiledKeys.has(key)) continue;
+        compiledKeys.add(key);
+        compilePairs.push({ mat: pMat, mesh: sampleParticleMesh, useInstances: false });
+      }
     }
 
     const mobileMode = this.isMobileClient;
@@ -2446,6 +2463,8 @@ export class GameEngine {
     this.prevSentUseItem2 = false;
     this.pendingNetUseItem = false;
     this.pendingNetUseItem2 = false;
+    this.needUrgentInputFlush = false;
+    this.lastReconciledEventTick = -1;
     this.prevSentMoveX = 0;
     this.prevSentMoveZ = 0;
     this.localColFxCooldown.clear();
@@ -2907,6 +2926,7 @@ export class GameEngine {
           if (!effectiveHeldForUse || effectiveHeldForUse.item1) {
             this.pendingUseItemEdge = true;
             this.pendingNetUseItem = true;
+            this.needUrgentInputFlush = true;
             if (snap.carChaos && snap.status === 'playing') {
               this.triggerOptimisticItemUse(1, snap);
             }
@@ -2916,6 +2936,7 @@ export class GameEngine {
           if (!effectiveHeldForUse || effectiveHeldForUse.item2) {
             this.pendingUseItem2Edge = true;
             this.pendingNetUseItem2 = true;
+            this.needUrgentInputFlush = true;
             if (snap.carChaos && snap.status === 'playing') {
               this.triggerOptimisticItemUse(2, snap);
             }
@@ -3044,7 +3065,12 @@ export class GameEngine {
               }
             }
             this.stepsSinceSend += n;
-            this.sendPredictedInputs(now, useItemEdge || useItem2Edge);
+            const urgentReady =
+              this.needUrgentInputFlush && !this.pendingUseItemEdge && !this.pendingUseItem2Edge;
+            this.sendPredictedInputs(now, urgentReady);
+            if (urgentReady) {
+              this.needUrgentInputFlush = false;
+            }
           } else if (this.onSendInput && now - this.lastHeartbeatMs > 100) {
             // Nothing to simulate (wreck / waiting for first frame): keep the server input watchdog fed
             this.lastHeartbeatMs = now;
@@ -3100,7 +3126,14 @@ export class GameEngine {
         const cdChanged = this.lastHudCountdown !== snap.countdownSec;
         const introActiveNow = (snap.carChaos?.introElapsedMs ?? 0) > 0;
         const introActiveChanged = this.lastHudIntroActive !== introActiveNow;
-        const hudInterval = snap.status === 'intro' ? 0.05 : 0.085;
+        const hudInterval =
+          snap.status === 'intro'
+            ? this.isMobileClient
+              ? 0.066
+              : 0.05
+            : this.isMobileClient
+              ? 0.11
+              : 0.085;
         if (statusChanged || cdChanged || introActiveChanged || this.hudThrottle >= hudInterval) {
           this.hudThrottle = 0;
           this.lastHudStatus = snap.status;
@@ -3453,7 +3486,12 @@ export class GameEngine {
           !p.carEliminated &&
           this.localCarPred !== null;
 
+        const netRp =
+          !usePred && netActive && p.playerId !== this.localPlayerId
+            ? this.netInterp.sample(p.slotIndex)
+            : null;
         const predRp =
+          !netRp &&
           !usePred &&
           netActive &&
           this.predictor.active &&
@@ -3463,7 +3501,7 @@ export class GameEngine {
           (p.carDestroyedTimer ?? 0) <= 0
             ? this.predictor.getRemoteRenderPose(p.slotIndex)
             : null;
-        const rp = predRp ?? (!usePred && netActive ? this.netInterp.sample(p.slotIndex) : null);
+        const rp = netRp ?? predRp;
 
         let targetX = p.pos.x;
         let targetY = p.pos.y;

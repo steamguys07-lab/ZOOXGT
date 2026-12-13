@@ -13,7 +13,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 
-import { getEffectiveQuality, detectSoftwareGlCached } from './qualityDetect.ts';
+import { getEffectiveQuality, detectSoftwareGlCached, isMobileDevice } from './qualityDetect.ts';
 import type { GraphicsQuality } from '../shared/types.ts';
 
 export interface StudioPadSpec {
@@ -45,7 +45,8 @@ export function detectSoftwareGl(): boolean {
 
 function makeGarageFloorTexture(scene: Scene, quality?: GraphicsQuality): DynamicTexture {
   const effQ = getEffectiveQuality(quality);
-  const size = effQ === 'low' ? 512 : effQ === 'high' ? 1024 : 768;
+  const mobile = isMobileDevice();
+  const size = mobile ? (effQ === 'low' ? 256 : 512) : effQ === 'low' ? 512 : effQ === 'high' ? 1024 : 768;
   const half = size * 0.5;
   const scale = size / 1024;
   const tex = new DynamicTexture('shared_garage_floor_tex', { width: size, height: size }, scene, false);

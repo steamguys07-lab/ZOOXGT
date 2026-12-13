@@ -7,14 +7,16 @@ interface TrackPreviewImageProps {
   trackId: CircuitTrackId;
   alt: string;
   className?: string;
+  enable3dCapture?: boolean;
 }
 
 export const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
   trackId,
   alt,
   className = 'w-full h-full object-cover',
+  enable3dCapture = true,
 }) => {
-  const realShotUrl = useTrackPreview(trackId);
+  const realShotUrl = useTrackPreview(trackId, enable3dCapture);
 
   // Authentic real-coordinate SVG fallback while the 3D WebGL screenshot renders (~100ms)
   const fallbackSvg = useMemo(() => {

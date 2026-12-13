@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  AbstractMesh,
   ArcRotateCamera,
   Camera,
   Engine,
+  Material,
   Mesh,
   Scene,
   StandardMaterial,
@@ -28,6 +30,7 @@ import {
   detectSoftwareGlCached,
   getEffectiveQuality,
   getMaxDprForQuality,
+  isMobileDevice,
 } from '../game/qualityDetect.ts';
 import {
   CarConfig,
@@ -43,6 +46,20 @@ interface LobbyPanorama3DProps {
   carConfig?: CarConfig;
   quality?: GraphicsQuality;
   onReady?: () => void;
+}
+
+function resolveHomeHardwareScaling(quality: GraphicsQuality, isSoft: boolean): number {
+  if (isSoft) return 1.25;
+  const mobile = isMobileDevice();
+  const maxDpr = mobile
+    ? quality === 'low'
+      ? 1.0
+      : quality === 'high'
+        ? 1.2
+        : 1.08
+    : getMaxDprForQuality(quality);
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  return 1 / Math.max(0.75, dpr);
 }
 
 const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
@@ -87,7 +104,8 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
 
     const init = latestPropsRef.current;
     const isSoft = detectSoftwareGlCached();
-    preloadAnimalGlb(init.skin.characterId);
+    const mobile = isMobileDevice();
+    void preloadAnimalGlb(init.skin.characterId);
     const canvas = document.createElement('canvas');
     canvas.style.width = '100%';
     canvas.style.height = '100%';
@@ -105,7 +123,7 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
 
     let engine: Engine;
     try {
-      engine = new Engine(canvas, !isSoft, {
+      engine = new Engine(canvas, !isSoft && !mobile, {
         preserveDrawingBuffer: false,
         stencil: false,
         powerPreference: 'high-performance',
@@ -118,16 +136,12 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
       return;
     }
     engineRef.current = engine;
-    if (isSoft) {
-      engine.setHardwareScalingLevel(1.25);
-    } else {
-      const dpr = Math.min(window.devicePixelRatio || 1, getMaxDprForQuality(effQuality));
-      engine.setHardwareScalingLevel(1 / dpr);
-    }
+    engine.setHardwareScalingLevel(resolveHomeHardwareScaling(effQuality, isSoft));
 
     const scene = new Scene(engine);
     scene.useRightHandedSystem = true;
     scene.skipPointerMovePicking = true;
+    scene.constantlyUpdateMeshUnderPointer = false;
     sceneRef.current = scene;
 
     const camera = new ArcRotateCamera(
@@ -169,122 +183,95 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
     };
     syncCameraFraming();
 
-    const studio = buildGarageStudioEnvironment(scene, {
-      floorRadius: 32,
-      pads: [{ x: 0, y: 0, z: 0, diameter: 4.5, rimColor: '#38BDF8' }],
-      enableShadows: false,
-      quality: effQuality,
-    });
-    studioRef.current = studio;
-
-    // Model-accurate contact shadow resting flush on studio pad top (pad top = -0.01)
-    const wheelShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_wheel_m', {
-      variant: 'wheel',
-      freeze: true,
-    });
-    const hoverShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_hover_m', {
-      variant: 'hover',
-      freeze: true,
-    });
-    shadowMatsRef.current = { wheel: wheelShMat, hover: hoverShMat };
-
     const initialCar = init.normalizedCar;
     const initialSkin = init.skin;
     const initialQuality = init.effQuality;
-    const shadowPlane = createCarContactShadowMesh(
-      scene,
-      'home_contact_shadow',
-      initialCar.modelId,
-      initialCar.modelId === 'hover_delorean' ? hoverShMat : wheelShMat,
-      0.92,
-    );
-    shadowPlane.position.set(0, -0.006, 0.02);
-    shadowPlane.rotation.y = 0.28;
-    shadowPlaneRef.current = shadowPlane;
+    let initDriver!: BabylonAnimalRig;
 
-    const initialRig = buildBabylonCarRig(
-      scene,
-      initialCar,
-      initialSkin,
-      null,
-      `home_showcase_${initialCar.modelId}`,
-      {
-        lowDetail: initialQuality === 'low',
-        disableOutlines: initialQuality !== 'high',
-        skipDriverBuild: true,
-      },
-    );
-    initialRig.root.position.set(0, -0.008, 0.02);
-    initialRig.root.scaling.setAll(0.92);
-    initialRig.root.rotation.y = 0.28;
-    carPoolRef.current.set(initialCar.modelId, initialRig);
+    scene.blockMaterialDirtyMechanism = true;
+    try {
+      const studio = buildGarageStudioEnvironment(scene, {
+        floorRadius: 32,
+        pads: [{ x: 0, y: 0, z: 0, diameter: 4.5, rimColor: '#38BDF8' }],
+        enableShadows: false,
+        quality: initialQuality,
+      });
+      studioRef.current = studio;
 
-    const initDriverKey = `${initialSkin.characterId}_${initialSkin.bodyColor || ''}`;
-    const initDriver = buildBabylonAnimalRig(
-      scene,
-      initialSkin,
-      initialSkin.bodyColor || '#F97316',
-      null,
-      `home_drv_${initDriverKey}`,
-      false,
-      false,
-    );
-    driverPoolRef.current.set(initDriverKey, initDriver);
-    initialRig.attachDriverRig(initDriver, initialSkin);
-    carRigRef.current = initialRig;
-    lastBuiltCarKeyRef.current = init.carKey;
-    initialRig.updateState({
-      speed: 0,
-      steer: 0,
-      drifting: false,
-      turboTimer: 0,
-      shieldTimer: 0,
-      hitTimer: 0,
-      repairTimer: 0,
-      destroyedTimer: 0,
-      invulnTimer: 0,
-      time: 0,
-      dt: 0.016,
-    });
+      // Model-accurate contact shadow resting flush on studio pad top (pad top = -0.01)
+      const wheelShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_wheel_m', {
+        variant: 'wheel',
+        freeze: true,
+      });
+      const hoverShMat = createCarContactShadowMaterial(scene, 'home_contact_shadow_hover_m', {
+        variant: 'hover',
+        freeze: true,
+      });
+      shadowMatsRef.current = { wheel: wheelShMat, hover: hoverShMat };
+
+      const shadowPlane = createCarContactShadowMesh(
+        scene,
+        'home_contact_shadow',
+        initialCar.modelId,
+        initialCar.modelId === 'hover_delorean' ? hoverShMat : wheelShMat,
+        0.92,
+      );
+      shadowPlane.position.set(0, -0.006, 0.02);
+      shadowPlane.rotation.y = 0.28;
+      shadowPlaneRef.current = shadowPlane;
+
+      const initialRig = buildBabylonCarRig(
+        scene,
+        initialCar,
+        initialSkin,
+        null,
+        `home_showcase_${initialCar.modelId}`,
+        {
+          lowDetail: initialQuality === 'low' || mobile,
+          disableOutlines: initialQuality !== 'high' || mobile,
+          skipDriverBuild: true,
+        },
+      );
+      initialRig.root.position.set(0, -0.008, 0.02);
+      initialRig.root.scaling.setAll(0.92);
+      initialRig.root.rotation.y = 0.28;
+      carPoolRef.current.set(initialCar.modelId, initialRig);
+
+      const initDriverKey = `${initialSkin.characterId}_${initialSkin.bodyColor || ''}`;
+      initDriver = buildBabylonAnimalRig(
+        scene,
+        initialSkin,
+        initialSkin.bodyColor || '#F97316',
+        null,
+        `home_drv_${initDriverKey}`,
+        false,
+        false,
+      );
+      driverPoolRef.current.set(initDriverKey, initDriver);
+      initialRig.attachDriverRig(initDriver, initialSkin);
+      carRigRef.current = initialRig;
+      lastBuiltCarKeyRef.current = init.carKey;
+      initialRig.updateState({
+        speed: 0,
+        steer: 0,
+        drifting: false,
+        turboTimer: 0,
+        shieldTimer: 0,
+        hitTimer: 0,
+        repairTimer: 0,
+        destroyedTimer: 0,
+        invulnTimer: 0,
+        time: 0,
+        dt: 0.016,
+      });
+    } finally {
+      scene.blockMaterialDirtyMechanism = false;
+    }
+
     engine.resize();
-    scene.render();
 
     let disposed = false;
     let notifiedReady = false;
-    const notifyReady = () => {
-      if (notifiedReady || disposed) return;
-      notifiedReady = true;
-      onReadyRef.current?.();
-    };
-    const driverReady = initDriver.readyPromise;
-    void Promise.race([
-      Promise.all([driverReady.catch(() => undefined), scene.whenReadyAsync(true).catch(() => undefined)]),
-      new Promise<void>((res) => window.setTimeout(res, 4000)),
-    ]).then(async () => {
-      if (disposed || scene.isDisposed) return;
-      if (carRigRef.current?.driverRig && !areAnimalRigTexturesReady(carRigRef.current.driverRig)) {
-        await new Promise<void>((res) => window.setTimeout(res, 80));
-      }
-      if (disposed || scene.isDisposed) return;
-      if (carRigRef.current && !carRigRef.current.disposed) {
-        carRigRef.current.updateState({
-          speed: 0,
-          steer: 0,
-          drifting: false,
-          turboTimer: 0,
-          shieldTimer: 0,
-          hitTimer: 0,
-          repairTimer: 0,
-          destroyedTimer: 0,
-          invulnTimer: 0,
-          time: 0,
-          dt: 0.016,
-        });
-      }
-      scene.render();
-      notifyReady();
-    });
-
     let last = performance.now();
     let elapsed = 0;
     let softTimer = 0;
@@ -296,7 +283,7 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
       last = now;
       elapsed += dt;
 
-      if (carRigRef.current) {
+      if (carRigRef.current && !carRigRef.current.disposed) {
         carRigRef.current.updateState({
           speed: 0,
           steer: Math.sin(elapsed * 0.7) * 0.14,
@@ -315,16 +302,113 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
       scene.render();
     };
 
-    if (isSoft) {
-      const tickSoft = () => {
-        if (disposed) return;
-        step();
-        softTimer = window.setTimeout(tickSoft, 55);
-      };
-      softTimer = window.setTimeout(tickSoft, 16);
-    } else {
-      engine.runRenderLoop(step);
-    }
+    const startRenderLoop = () => {
+      if (disposed || scene.isDisposed) return;
+      last = performance.now();
+      if (isSoft) {
+        const tickSoft = () => {
+          if (disposed) return;
+          step();
+          softTimer = window.setTimeout(tickSoft, 55);
+        };
+        softTimer = window.setTimeout(tickSoft, 16);
+      } else {
+        engine.runRenderLoop(step);
+      }
+    };
+
+    const notifyReady = () => {
+      if (notifiedReady || disposed) return;
+      notifiedReady = true;
+      startRenderLoop();
+      onReadyRef.current?.();
+    };
+
+    const waitNextFrame = () =>
+      new Promise<void>((res) => {
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => res());
+        } else {
+          window.setTimeout(res, 16);
+        }
+      });
+
+    void (async () => {
+      try {
+        await Promise.race([
+          initDriver.readyPromise.catch(() => undefined),
+          new Promise<void>((res) => window.setTimeout(res, 3500)),
+        ]);
+        if (disposed || scene.isDisposed) return;
+
+        // Ensure driver colormap/textures finish decoding before compiling & lifting boot curtain
+        for (let attempt = 0; attempt < 10; attempt++) {
+          if (disposed || scene.isDisposed) return;
+          if (!carRigRef.current?.driverRig || areAnimalRigTexturesReady(carRigRef.current.driverRig)) {
+            break;
+          }
+          await new Promise<void>((res) => window.setTimeout(res, 45));
+        }
+        if (disposed || scene.isDisposed) return;
+
+        // Precompile every unique active/inactive Home material+mesh shader while BootLoading3D is up
+        const compiledKeys = new Set<string>();
+        const compilePairs: { mat: Material; mesh: AbstractMesh; useInstances: boolean }[] = [];
+        for (const mesh of scene.meshes) {
+          const mat = mesh.material;
+          if (!mat || mesh.getTotalVertices() === 0) continue;
+          if (typeof mat.forceCompilationAsync !== 'function') continue;
+          const useInstances = Boolean(mesh.hasInstances || mesh.hasThinInstances);
+          const key = `${mat.uniqueId}_${useInstances ? 1 : 0}`;
+          if (compiledKeys.has(key)) continue;
+          compiledKeys.add(key);
+          compilePairs.push({ mat, mesh, useInstances });
+        }
+
+        const batchSize = mobile ? 10 : 18;
+        for (let ci = 0; ci < compilePairs.length; ci += batchSize) {
+          if (disposed || scene.isDisposed) return;
+          const chunk = compilePairs.slice(ci, ci + batchSize);
+          await Promise.allSettled(
+            chunk.map((pair) =>
+              pair.mat.forceCompilationAsync(pair.mesh, { useInstances: pair.useInstances }),
+            ),
+          );
+          if (ci + batchSize < compilePairs.length) {
+            await waitNextFrame();
+          }
+        }
+        if (disposed || scene.isDisposed) return;
+
+        await Promise.race([
+          scene.whenReadyAsync(true).catch(() => undefined),
+          new Promise<void>((res) => window.setTimeout(res, 900)),
+        ]);
+        if (disposed || scene.isDisposed) return;
+
+        if (carRigRef.current && !carRigRef.current.disposed) {
+          carRigRef.current.updateState({
+            speed: 0,
+            steer: 0,
+            drifting: false,
+            turboTimer: 0,
+            shieldTimer: 0,
+            hitTimer: 0,
+            repairTimer: 0,
+            destroyedTimer: 0,
+            invulnTimer: 0,
+            time: 0,
+            dt: 0.016,
+          });
+        }
+        scene.render();
+        await waitNextFrame();
+        if (disposed || scene.isDisposed) return;
+        scene.render();
+      } finally {
+        notifyReady();
+      }
+    })();
 
     const onResize = () => {
       engine.resize();
@@ -373,16 +457,17 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
 
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine || detectSoftwareGlCached()) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, getMaxDprForQuality(effQuality));
-    engine.setHardwareScalingLevel(1 / dpr);
+    const isSoft = detectSoftwareGlCached();
+    if (!engine || isSoft) return;
+    engine.setHardwareScalingLevel(resolveHomeHardwareScaling(effQuality, isSoft));
   }, [effQuality]);
 
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene || scene.isDisposed) return;
     if (lastBuiltCarKeyRef.current === carKey) return;
-    preloadAnimalGlb(skin.characterId);
+    const mobile = isMobileDevice();
+    void preloadAnimalGlb(skin.characterId);
     let cancelled = false;
 
     let carRig = carPoolRef.current.get(normalizedCar.modelId);
@@ -394,8 +479,8 @@ const LobbyPanorama3DInner: React.FC<LobbyPanorama3DProps> = ({
         null,
         `home_showcase_${normalizedCar.modelId}`,
         {
-          lowDetail: effQuality === 'low',
-          disableOutlines: effQuality !== 'high',
+          lowDetail: effQuality === 'low' || mobile,
+          disableOutlines: effQuality !== 'high' || mobile,
           skipDriverBuild: true,
         },
       );
